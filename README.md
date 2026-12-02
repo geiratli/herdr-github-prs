@@ -14,6 +14,31 @@ in a git worktree made for its branch.
   `pr-<n>`) and its own Herdr space. Finished PRs are offered for cleanup.
 - **Accounts:** read PRs as any logged-in `gh` account, with per-account git folders and org/repo filters.
 
+## Repo & branch picker
+
+GitHub Desktop-style: click the branch icon on the chip (or run **Open repository branch…** from the palette, or bind
+`github-prs.branches` in `keys.json`).
+
+1. **Pick a repository**: every git repo up to three levels inside your git folders (⚙ → Git folders; with none set,
+   `~/Documents/GitHub`), with its current branch. Type to filter.
+2. **Pick a branch**: local branches and `origin`'s, newest commit first, with ahead/behind. It runs
+   `git fetch --prune origin` as it opens (the **Fetch origin** button runs it again). Esc goes back.
+3. **Enter opens it as a space** nested under the repo in the Spaces sidebar:
+   - the branch the repo folder is on opens the repo's own space;
+   - a branch that already has a worktree opens that worktree's space;
+   - any other branch gets a worktree under `~/.herdr/worktrees/<repo>/<branch>` (or ⚙ → Worktree folder). A branch only
+     on origin gets a local branch tracking it.
+   The repo's own space is opened too (in the background) if it isn't, so the branch nests under it.
+4. **Then it fetches origin**, so the branch's ahead/behind is current. It never pulls on its own (an agent may be
+   working in that checkout): when the branch is behind, the chip shows **↓N** (below).
+
+### Pull the shown space
+
+When the space you're looking at is behind its upstream, the chip shows **↓N** next to the branch icon (the same
+count as the Spaces sidebar). Click it to `git fetch origin` and fast-forward the checkout. It won't pull over
+uncommitted changes or local commits that aren't on origin; a notification says why. Repos without an `origin`
+remote are never fetched (the picker says "No origin remote").
+
 ## Requirements
 
 - Herdr desktop app (tested with 0.1.14). Needs Herdr's shipped `workspace-chrome` mod (for one icon).

@@ -4,11 +4,15 @@
 // offered for cleanup. Data comes from helpers/prs.sh (your own `gh` login); no token is read here.
 //
 // The same mod is also the click menu: opened as a popup, `props().pr` is set and it draws that.
+// And the repo → branch picker (GitHub Desktop style): opened as a dialog, `props().picker` is set (lib/picker.js).
 import { View, div, svg, image } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
-import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand } from "herdr";
+import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes } from "herdr";
 import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots } from "./lib/actions.js";
+import { Picker } from "./lib/picker.js";
+import { spaceCwd } from "./lib/repo.js";
+import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
 const VERSION = "0.1.0";       // bump with each release tag; the card offers newer GitHub releases
@@ -28,6 +32,7 @@ const CARD_INSET = 12;          // card padding (10) + border (1) + row margin (
 const menuHeight = (agents) => Math.min(491, 90 + (2 + agents) * 31); // browser + terminal rows, then the agents
 const MAX_LIST_H = 640;        // px; the list scrolls past this (a mod can't read the window height)
 const HEAD_H = 24, ROW_H = 46, SECTION_GAP = 21; // estimates that size the list to its rows
+const HERE_EVERY = 30 * 1000;   // ms between re-reads of the shown space's ahead/behind (the ↓N pull button); a space switch re-reads at once
 const OPEN_DELAY = 350;        // ms, so passing over the bar doesn't flash the card
 const CLOSE_DELAY = 300;       // ms, lets the pointer cross from the bar to the card
 
@@ -41,6 +46,7 @@ const iconButton = (id, icon, label, onClick, t, enabled = true) =>
 
 export default class GithubPrs extends View {
   init(_props, cx) {
+    if (props()?.picker) { this.picker = new Picker(cx); return; }
     if (props()?.pr) return this.initMenu(cx);
     this.top = props()?.anchor === "top"; // layout prop: the block sits in the top bar, so everything opens downward
     this.reply = null;     // last raw GraphQL reply, so filter edits re-apply without a fetch
@@ -81,12 +87,54 @@ export default class GithubPrs extends View {
     this.includeInput = list("include");
     this.excludeInput = list("exclude");
     this.seenReq = shared(KEY_REQ)?.at ?? 0;
+    this.seenBranchReq = shared(KEY_BRANCH_REQ)?.at ?? 0;
     this.fetch(cx);
     this.checkUpdate(cx);
     cx.timer.every(6 * 60 * 60 * 1000, (cx) => this.checkUpdate(cx));
     cx.timer.every(60 * 1000, (cx) => { if (Date.now() - this.fetchedAt >= prefs().everyMin * 60 * 1000) this.fetch(cx); });
+    this.here = null;      // the shown space's checkout: { path, label, ahead, behind } (lib/branches.js shownCheckout)
+    this.hereKey = null;   // the shown space and its folder when last checked; render() re-checks when it changes
+    this.checking = false; this.recheck = false; this.pulling = false;
+    cx.timer.every(HERE_EVERY, (cx) => this.checkHere(cx)); // local refs also move on a commit or fetch made elsewhere
     cx.timer.every(400, () => { if (this.kbd && this.panel === "list" && !this.menuUp() && !this.handle.is_focused()) this.handle.focus(); }); // back from the menu
-    cx.spawn(async (cx) => { for (;;) { if (await nextCommand() === "toggle") this.toggleKeyboard(cx); } });
+    cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (c === "toggle") this.toggleKeyboard(cx); else if (c === "branches") this.openPicker(cx); } });
+  }
+
+  // ---------- pull the shown space ----------
+
+  // Re-read the shown space's ahead/behind (local refs only); redraw when it changed.
+  // One at a time: a call during a check runs once more after it, so a slow repo still gets its answer.
+  // `cx` must outlive the call (from init, cx.spawn or cx.timer): it's used after the await.
+  checkHere(cx) {
+    if (this.checking) { this.recheck = true; return Promise.resolve(); }
+    this.checking = true; this.recheck = false;
+    return shownCheckout().catch(() => null).then((c) => {
+      this.checking = false;
+      if (JSON.stringify(c) !== JSON.stringify(this.here)) { this.here = c; cx.notify(); }
+      if (this.recheck) return this.checkHere(cx);
+    });
+  }
+
+  // render() runs when spaces or panes change: re-check right away when the shown space or its folder did.
+  watchHere(cx) {
+    const s = spaces().find((x) => x.active);
+    const key = s ? `${s.id}\t${spaceCwd(s, panes())}` : "";
+    if (key !== this.hereKey) { this.hereKey = key; cx.spawn(async (cx) => this.checkHere(cx)); } // render's cx ends with it
+  }
+
+  pullHere(cx) { // cx: as for checkHere
+    const c = this.here;
+    if (!c || this.pulling) return Promise.resolve();
+    this.pulling = true; cx.notify();
+    return pullCheckout(c).finally(() => { this.pulling = false; cx.notify(); return this.checkHere(cx); });
+  }
+
+  // The PR card draws above dialogs, so it closes first.
+  openPicker(cx) {
+    this.seq++; this.over = { trigger: false, card: false };
+    this.open = false; this.kbd = false; this.panel = "list"; this.menuPr = null;
+    cx?.notify();
+    openOverlay({ mod: MOD, kind: "dialog", width: 580, height: 540, props: { picker: true } });
   }
 
   // ---------- keyboard ----------
@@ -289,6 +337,20 @@ export default class GithubPrs extends View {
     return h_flex().id("root").size_full().px(8).items_center().justify_end().overflow_hidden()
       .bg(t.chrome).border_color(t.border).text_size(this.top ? 12 : 11.8).text_color(t.muted)
       .when(this.top, (e) => e.border_b(1)).when(!this.top, (e) => e.border_t(1))
+      // Outside the popover's trigger: hovering it must not open the PR card, which draws above dialogs.
+      .child(div().id("gp-branches").flex_none().flex().items_center().px(4).mr(8).h(20).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip("Open a repo's branch as a space")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()) // not a window drag
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openPicker(cx); })
+        .child(svg("mods/workspace-chrome/branch.svg").size(this.top ? 14 : 12).text_color(t.muted)))
+      // The shown space is behind its upstream: ↓N, a click pulls it (like the Spaces sidebar's ↓N, but clickable).
+      .when(this.here?.behind > 0, (e) => e.child(div().id("gp-pull").flex_none().flex().items_center().px(4).mr(8).h(20).rounded(4)
+        .text_color(this.pulling ? t.dim : (t.ansi1 ?? t.blocked))
+        .tooltip(this.pulling ? `Pulling ${this.here.label}…` : `Pull ${this.here.behind} new commit${this.here.behind === 1 ? "" : "s"} into ${this.here.label}`)
+        .when(!this.pulling, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation()) // not a window drag
+        .on_click((_e, cx) => { cx.stop_propagation(); cx.spawn(async (cx) => this.pullHere(cx)); }) // the click's cx ends with it
+        .child(this.pulling ? "\u2193\u2026" : `\u2193${this.here.behind}`)))
       .child(Popover.new("gp-panel").anchor(this.top ? "top_right" : "bottom_right")
         .open(this.open).overlay_closable(!this.menuUp())
         .on_open_change((open, cx) => { if (!open && (this.menuUp() || Date.now() < this.keepOpenUntil)) return; // a press in the click menu is "outside" to the card
@@ -610,6 +672,7 @@ export default class GithubPrs extends View {
   }
 
   render(cx) {
+    if (this.picker) return this.picker.render();
     if (this.menu) return this.renderMenu();
     const req = shared(KEY_REQ);
     if (req && req.at !== this.seenReq) {
@@ -620,6 +683,12 @@ export default class GithubPrs extends View {
       if (req.browser) exec("open", [req.pr.url]).catch(() => {});
       else openPr(req.pr, req.agent);
     }
+    const breq = shared(KEY_BRANCH_REQ);
+    if (breq && breq.at !== this.seenBranchReq) {
+      this.seenBranchReq = breq.at;
+      cx.spawn(async () => openBranch(breq.repo, breq.branch));
+    }
+    this.watchHere(cx);
     try { const v = window.viewport_size(); this.vw = v.width; this.vh = v.height; } catch { /* keep the last size */ }
     return this.renderBar();
   }
