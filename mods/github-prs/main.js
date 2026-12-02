@@ -460,7 +460,9 @@ export default class GithubPrs extends View {
       .children(this.finished.map((w, i) =>
         h_flex().id(`gp-clean-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip(`Remove ${w.path}`)
-          .on_click(() => removeWorktree(w))
+          .on_click((_e, cx) => cx.spawn(async (cx) => {
+            if (await removeWorktree(w)) { this.finished = this.finished.filter((x) => x.path !== w.path); cx.notify(); }
+          }))
           .child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim).flex_none())
           .child(div().flex_none().text_size(11).text_color(t.dim).child(w.label))
           .child(div().flex_1())

@@ -94,13 +94,24 @@ export async function finishedWorktrees(openUrls) {
 
 // Herdr's own remove dialog when the worktree has a space (it warns about uncommitted work and
 // closes the space); else a plain `git worktree remove`, which refuses a dirty one.
+// True when the worktree is gone now, so the card can drop its row; false while a dialog decides, or on failure.
 export async function removeWorktree(w) {
-  const space = spaceFor(w.path, [w.path], spaces(), panes());
-  if (space) return openOverlay({ mod: "worktree", kind: "dialog", width: 440, height: 260, props: { space: space.id, action: "remove" } });
-  const common = await git(w.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const r = common.ok ? await git(common.out.replace(/\/\.git$/, ""), ["worktree", "remove", w.path], 600_000) : common;
-  if (!r.ok) return fail(`Can't remove ${w.label}`, `${r.err}\nOpen it and use "Remove worktree" in its space menu.`);
-  const { [w.path]: _gone, ...rest } = shared(KEY_WORKTREES) ?? {};
-  setShared(KEY_WORKTREES, rest);
-  notify({ title: `Removed worktree for ${w.label}`, level: "success", timeout: 5000 });
+  const forget = () => { const { [w.path]: _gone, ...rest } = shared(KEY_WORKTREES) ?? {}; setShared(KEY_WORKTREES, rest); return true; };
+  try {
+    // Removed already (Herdr's dialog, the sidebar, by hand): the row was stale, and git can't run in a missing folder.
+    if ((await exec("sh", ["-c", '[ -d "$1" ]', "_", w.path])).code !== 0) {
+      notify({ title: `Worktree for ${w.label} was already removed`, level: "info", timeout: 5000 });
+      return forget();
+    }
+    const space = spaceFor(w.path, [w.path], spaces(), panes());
+    if (space) { openOverlay({ mod: "worktree", kind: "dialog", width: 440, height: 260, props: { space: space.id, action: "remove" } }); return false; }
+    const common = await git(w.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const r = common.ok ? await git(common.out.replace(/\/\.git$/, ""), ["worktree", "remove", w.path], 600_000) : common;
+    if (!r.ok) { fail(`Can't remove ${w.label}`, `${r.err}\nOpen it and use "Remove worktree" in its space menu.`); return false; }
+    notify({ title: `Removed worktree for ${w.label}`, level: "success", timeout: 5000 });
+    return forget();
+  } catch (e) {
+    fail(`Can't remove ${w.label}`, e?.message ?? e);
+    return false;
+  }
 }
