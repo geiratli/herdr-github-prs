@@ -12,6 +12,7 @@ import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots } from "./lib/actions.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
+import { narrow, typed } from "./lib/search.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
@@ -69,6 +70,7 @@ export default class GithubPrs extends View {
     this.partOf = new Map(); // PR url → index of its section in the list, to scroll the selection into view
     this.kbd = false;      // opened with the key: stays until Escape, a pick, or a click outside
     this.selUrl = null;    // keyboard selection (by url, so it survives a refresh)
+    this.query = "";       // the search typed while the card has the keyboard; emptied when the card closes
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
     this.sizes = new Map(); // PR url → measured row height
@@ -139,7 +141,8 @@ export default class GithubPrs extends View {
 
   // ---------- keyboard ----------
 
-  flat() { const d = this.data; return d ? [...d.review, ...d.mine, ...d.other] : []; } // the order the card shows
+  shown() { return this.data && narrow(this.data, this.query); } // the card's lists; this.data stays whole for the chip
+  flat() { const d = this.shown(); return d ? [...d.review, ...d.mine, ...d.other] : []; } // the order the card shows
 
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
@@ -156,7 +159,17 @@ export default class GithubPrs extends View {
 
   closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; cx.notify(); }
 
+  // A typed key narrows the list to the matches and selects the first; the arrows, Enter and Esc work as before.
+  search(query, cx) {
+    this.query = query;
+    this.selUrl = this.flat()[0]?.url ?? null;
+    this.scroll.scroll_to_item(0);
+    cx.notify();
+  }
+
   onKey(e, cx) {
+    const q = this.menuPr ? null : typed(this.query, e);
+    if (q !== null) return this.search(q, cx);
     if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
     if (this.menuPr) return this.menuKey(e, cx);
     const list = this.flat();
@@ -167,7 +180,7 @@ export default class GithubPrs extends View {
       this.selUrl = list[n].url;
       this.scroll.scroll_to_item(this.partOf.get(this.selUrl) ?? 0);
     } else if ((e.key === "enter" || e.key === (this.top ? "left" : "right")) && i >= 0) this.menuFor(list[i], cx); // the arrow toward the side the menu opens on, or Enter
-    else if (e.key === "escape") return this.closeKeyboard(cx);
+    else if (e.key === "escape") return this.query ? this.search("", cx) : this.closeKeyboard(cx); // Esc empties the search first
     cx.notify();
   }
 
@@ -318,6 +331,7 @@ export default class GithubPrs extends View {
   // ---------- status bar ----------
 
   renderBar() {
+    if (!this.open) this.query = ""; // one spot for every way the card closes
     const t = theme();
     const d = this.data;
     const stat = (label, n, color) =>
@@ -416,6 +430,8 @@ export default class GithubPrs extends View {
       .on_size_change((sz) => this.sizes.set(p.url, sz.height))
       .on_mouse_down("left", (e, cx) => this.pick(e, p, cx))
       .child(div().size(7).flex_none().rounded_full().bg(ciColor(p.ci, t)).tooltip(p.ci ? `CI: ${p.ci.toLowerCase()}` : "No CI"))
+      .child(div().flex_none().tooltip(p.draft ? "Draft" : "Open") // every listed PR is open (prs.sh asks for is:open), so these two are all
+        .child(svg(`mods/${MOD}/icons/${p.draft ? "pr-draft" : "pr-open"}.svg`).size(14).text_color(p.draft ? t.muted : (t.ansi2 ?? t.done))))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_color(t.foreground).child(p.title))
         .child(h_flex().gap(6).items_center()
@@ -469,8 +485,21 @@ export default class GithubPrs extends View {
           .child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10).text_color(t.ansi3 ?? t.done).child(w.state.toLowerCase()))));
   }
 
+  // The search box, in the header's free space (24 px, the header's height, so LIST_TOP still holds).
+  // Not a text field: the card keeps the keyboard and onKey adds each typed key (lib/search.js says why).
+  searchBox(t) {
+    return h_flex().id("gp-search").flex_1().min_w(0).h(24).px(8).gap(6).items_center().rounded(5).bg(t.raised)
+      .tooltip("Search by title, repo, number or branch. Esc clears it.")
+      .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
+      .child(h_flex().flex_1().min_w(0).items_center()
+        .when(!!this.query, (e) => e.child(div().min_w(0).truncate().whitespace_nowrap().text_color(t.foreground).child(this.query)))
+        .when(this.kbd, (e) => e.child(div().flex_none().w(1).h(14).bg(t.accent))) // the caret
+        .when(!this.query, (e) => e.child(div().ml(this.kbd ? 2 : 0).truncate().text_color(t.dim).child(this.kbd ? "Type to search" : "Click, then type to search"))));
+  }
+
   card(t) {
-    const d = this.data;
+    const d = this.shown();
+    const searching = this.query.trim() !== "";
     const cooling = Date.now() - this.fetchedAt < COOLDOWN;
     const body = v_flex().id("gp-body").on_size_change((sz) => { this.cardH = sz.height; }).w(PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
@@ -482,11 +511,11 @@ export default class GithubPrs extends View {
       });
     this.partOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
     const head = h_flex().gap(8).items_center().px(2)
+      .child(this.searchBox(t))
       .when(!!this.latest, (e) => e.child(div().id("gp-update").px(8).h(24).flex().items_center().rounded(5).border(1).border_color(t.accent).text_color(t.accent)
         .tooltip(`Replaces the files in mods/${MOD} with release ${this.latest} from GitHub`)
         .when(!this.updating, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.update(cx)))
         .child(this.updating ? "Updating…" : `Update to ${this.latest}`)))
-      .child(div().flex_1())
       .child(h_flex().id("gp-profile").gap(8).items_center().h(24).px(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Switch account")
         .on_click((_e, cx) => this.showAccounts(cx))
         .child(this.avatar(this.login(), 20, t))
@@ -502,13 +531,13 @@ export default class GithubPrs extends View {
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
       const add = (node, n, list = []) => { if (parts.length) parts.push(rule(t)); list.forEach((p) => this.partOf.set(p.url, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
-      if (this.finished.length) add(this.cleanSection(t), this.finished.length);
-      add(this.section("Review requested", d.review, "r", () => [], t), rowsOf(d.review), d.review);
-      add(this.section("My PRs", d.mine, "m", (p) => p.reasons, t, d.fix ? `${d.fix} to fix` : null), rowsOf(d.mine), d.mine);
-      add(this.section("Also involving me", d.other, "o", () => [], t), rowsOf(d.other), d.other);
-      if (!d.review.length && !d.mine.length && !d.other.length) parts.unshift(div().px(6).text_color(t.dim).child(`No open PRs for ${this.login()}.`));
-      const h = heights.reduce((a, b) => a + b, 0) + (heights.length - 1) * SECTION_GAP;
-      body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(10).h(Math.min(MAX_LIST_H, h)).overflow_y_scrollbar().children(parts));
+      if (this.finished.length && !searching) add(this.cleanSection(t), this.finished.length);
+      if (!searching || d.review.length) add(this.section("Review requested", d.review, "r", () => [], t), rowsOf(d.review), d.review);
+      if (!searching || d.mine.length) add(this.section("My PRs", d.mine, "m", (p) => p.reasons, t, d.fix ? `${d.fix} to fix` : null), rowsOf(d.mine), d.mine);
+      if (!searching || d.other.length) add(this.section("Also involving me", d.other, "o", () => [], t), rowsOf(d.other), d.other);
+      if (!d.review.length && !d.mine.length && !d.other.length) parts.unshift(div().px(6).text_color(t.dim).truncate().child(searching ? `No PRs match "${this.query.trim()}".` : `No open PRs for ${this.login()}.`));
+      const h = heights.reduce((a, b) => a + b, 0) + Math.max(0, heights.length - 1) * SECTION_GAP;
+      body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(10).h(Math.min(MAX_LIST_H, Math.max(HEAD_H, h))).overflow_y_scrollbar().children(parts)); // HEAD_H: room for the no-match line
     } else {
       body.child(div().text_color(t.dim).child(this.error ?? "Loading…"));
     }

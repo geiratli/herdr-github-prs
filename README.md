@@ -41,7 +41,7 @@ remote are never fetched (the picker says "No origin remote").
 
 ## Requirements
 
-- Herdr desktop app (tested with 0.1.14). Needs Herdr's shipped `workspace-chrome` mod (for one icon).
+- Herdr desktop app (tested with 0.1.14). Needs Herdr's shipped `workspace-chrome` mod (for its branch, folder and search icons).
 - [`gh`](https://cli.github.com) logged in (2.40+ for the account picker), and `git`.
 - macOS is the only platform tested. The helpers are POSIX `sh`; opening a URL uses `open`.
 
@@ -77,6 +77,11 @@ Bind a key in `~/.config/herdr-app/keys.json` (the key is yours to pick; `cmd-sh
 
 The key opens the card with the first PR selected. ↑/↓ move, Enter opens that PR's actions (↑/↓ and Enter again, or
 the letter or number shown), Esc goes back, then closes.
+
+Type to search: while the card has the keyboard (the key, or a click in the card), typing narrows the list to the PRs
+whose title, repo, number or branch match, and selects the first. The text shows in the box at the top. Every word must
+match, in any order. Esc empties the search first. A card opened by hover leaves your typing with the terminal until you
+click it.
 
 ## Settings (⚙ in the card)
 
@@ -116,7 +121,7 @@ Local machine only (not remote spaces), `.git` scan depth 3, at most 100 PRs per
 
 ## Development
 
-`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`). `herdr-app check mods/github-prs`
+`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
 ## Licence
