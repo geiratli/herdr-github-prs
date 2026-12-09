@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Type to search** the card: it takes the keyboard when it opens, so typing narrows the PRs by title, repo, number
+  or branch, in a box at the top. ↑/↓ and Enter work on the matches.
+- **Quick filters:** a section's count shows only that section, and **N to fix** only your PRs to fix. Esc empties the
+  search, then the quick filter, then closes.
+- Each PR row shows GitHub's **open** or **draft** pull-request icon, in place of the "draft" pill.
 - **Repo & branch picker** (GitHub Desktop style): the branch icon on the chip, **Open repository branch…** in the
   palette, or `github-prs.branches` in `keys.json`. Pick a repo from your git folders, then a branch (local and
   origin's, with ahead/behind); it opens as a space nested under the repo, in its own worktree when it isn't the

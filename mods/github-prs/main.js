@@ -12,6 +12,7 @@ import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots } from "./lib/actions.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
+import { narrow, typed } from "./lib/search.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
@@ -69,6 +70,8 @@ export default class GithubPrs extends View {
     this.partOf = new Map(); // PR url → index of its section in the list, to scroll the selection into view
     this.kbd = false;      // opened with the key: stays until Escape, a pick, or a click outside
     this.selUrl = null;    // keyboard selection (by url, so it survives a refresh)
+    this.query = "";       // the search typed while the card has the keyboard; emptied when the card closes
+    this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix" or "other"; also emptied on close
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
     this.sizes = new Map(); // PR url → measured row height
@@ -139,7 +142,8 @@ export default class GithubPrs extends View {
 
   // ---------- keyboard ----------
 
-  flat() { const d = this.data; return d ? [...d.review, ...d.mine, ...d.other] : []; } // the order the card shows
+  shown() { return this.data && narrow(this.data, this.query, this.only); } // the card's lists; this.data stays whole for the chip
+  flat() { const d = this.shown(); return d ? [...d.review, ...d.mine, ...d.other] : []; } // the order the card shows
 
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
@@ -150,24 +154,38 @@ export default class GithubPrs extends View {
   }
 
   // Take the keyboard once the card (or its next panel) has been drawn; retry, as the popover may settle after us.
+  // Every open does this, by hover too, so typing goes to the search box at once.
   grab(cx) {
-    for (const ms of [80, 300, 700]) cx.timer.after(ms, () => { if (this.kbd && !this.handle.is_focused()) this.handle.focus(); });
+    for (const ms of [80, 300, 700]) cx.timer.after(ms, () => { if (this.open && this.panel === "list" && !this.menuUp() && !this.handle.is_focused()) this.handle.focus(); });
   }
 
   closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; cx.notify(); }
 
+  // The search and the quick filter narrow the list and select the first match; the arrows, Enter and Esc work as before.
+  // Like a click in the card, this keeps a card opened by hover open until Esc or a click outside.
+  narrowTo(query, only, cx) {
+    this.query = query; this.only = only; this.kbd = true; this.menuPr = null;
+    this.selUrl = this.flat()[0]?.url ?? null;
+    this.scroll.scroll_to_item(0);
+    cx.notify();
+  }
+
   onKey(e, cx) {
+    const q = this.menuPr ? null : typed(this.query, e);
+    if (q !== null) return this.narrowTo(q, this.only, cx);
     if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
     if (this.menuPr) return this.menuKey(e, cx);
     const list = this.flat();
     const i = list.findIndex((p) => p.url === this.selUrl);
     if (e.key === "down" || e.key === "up") {
+      if (!this.kbd) { this.kbd = true; return cx.notify(); } // a key keeps a card opened by hover open; the first arrow shows the selection
       if (!list.length) return;
       const n = i < 0 ? 0 : (i + (e.key === "down" ? 1 : list.length - 1)) % list.length;
       this.selUrl = list[n].url;
       this.scroll.scroll_to_item(this.partOf.get(this.selUrl) ?? 0);
-    } else if ((e.key === "enter" || e.key === (this.top ? "left" : "right")) && i >= 0) this.menuFor(list[i], cx); // the arrow toward the side the menu opens on, or Enter
-    else if (e.key === "escape") return this.closeKeyboard(cx);
+    } else if ((e.key === "enter" || e.key === (this.top ? "left" : "right")) && i >= 0) { this.kbd = true; this.menuFor(list[i], cx); } // the arrow toward the side the menu opens on, or Enter
+    else if (e.key === "escape") return this.query || this.only ? this.narrowTo("", this.query ? this.only : null, cx) : this.closeKeyboard(cx); // Esc empties the search, then the quick filter, then closes
+    else return;
     cx.notify();
   }
 
@@ -223,7 +241,7 @@ export default class GithubPrs extends View {
     const seq = ++this.seq;
     const over = () => this.over.trigger || this.over.card;
     if (over() && !this.open) {
-      cx.timer.after(OPEN_DELAY, (cx) => { if (seq === this.seq && over()) { this.open = true; cx.notify(); } });
+      cx.timer.after(OPEN_DELAY, (cx) => { if (seq === this.seq && over()) { this.open = true; this.selUrl = this.flat()[0]?.url ?? null; this.grab(cx); cx.notify(); } });
     } else if (!over() && this.open) {
       const tryClose = (cx) => {
         if (seq !== this.seq || over()) return;
@@ -252,6 +270,7 @@ export default class GithubPrs extends View {
   setAccount(login, cx) {
     setShared(KEY_PREFS, { ...prefs(), account: login });
     this.reply = this.data = null;
+    this.query = ""; this.only = null;
     this.finished = [];
     this.fetchedAt = 0;
     this.busy = false;
@@ -318,6 +337,7 @@ export default class GithubPrs extends View {
   // ---------- status bar ----------
 
   renderBar() {
+    if (!this.open) { this.query = ""; this.only = null; } // one spot for every way the card closes
     const t = theme();
     const d = this.data;
     const stat = (label, n, color) =>
@@ -416,12 +436,13 @@ export default class GithubPrs extends View {
       .on_size_change((sz) => this.sizes.set(p.url, sz.height))
       .on_mouse_down("left", (e, cx) => this.pick(e, p, cx))
       .child(div().size(7).flex_none().rounded_full().bg(ciColor(p.ci, t)).tooltip(p.ci ? `CI: ${p.ci.toLowerCase()}` : "No CI"))
+      .child(div().flex_none().tooltip(p.draft ? "Draft" : "Open") // every listed PR is open (prs.sh asks for is:open), so these two are all
+        .child(svg(`mods/${MOD}/icons/${p.draft ? "pr-draft" : "pr-open"}.svg`).size(14).text_color(p.draft ? t.muted : (t.ansi2 ?? t.done))))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_color(t.foreground).child(p.title))
         .child(h_flex().gap(6).items_center()
           .child(div().flex_none().text_size(11).text_color(t.dim).child(`${p.repo.split("/").pop()}#${p.number}`))
-          .children(tags.map((g) => pill(g, t.ansi1 ?? t.blocked, t)))
-          .when(p.draft, (e) => e.child(pill("draft", t.dim, t)))))
+          .children(tags.map((g) => pill(g, t.ansi1 ?? t.blocked, t)))))
       .when(this.kbd && !this.top, (e) => e.child(p.url === this.selUrl ? arrow("→") : div().flex_none().w(18)));
   }
 
@@ -438,17 +459,28 @@ export default class GithubPrs extends View {
     return rows;
   }
 
-  section(title, list, key, tagsOf, t, extra = null) {
+  // A quick filter: a section's count shows only that section, "N to fix" only my PRs to fix. A second click shows all.
+  quickPill(only, text, color, t) {
+    const on = this.only === only;
+    return div().id(`gp-only-${only}`).flex_none().px(6).h(16).flex().items_center().rounded(8).text_size(10).cursor_pointer()
+      .bg(on ? t.selected : t.raised).border(1).border_color(on ? t.accent : t.raised).text_color(on ? t.accent : color)
+      .hover((s) => s.bg(t.hover)).tooltip(on ? "Show all" : "Show only these")
+      .on_click((_e, cx) => this.narrowTo(this.query, on ? null : only, cx))
+      .child(text);
+  }
+
+  // `key` names the section ("review", "mine", "other"), for its rows and its quick filter. `fix`: my PRs only.
+  section(title, list, key, tagsOf, t, fix = null, empty = "Nothing waiting") {
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2; // gap to the section above, heading, gap
     if (!list.length) this.cursor += 17 + 2;
     return v_flex().gap(2)
       .child(h_flex().gap(6).items_center().px(6).h(20)
         .child(div().font_semibold().child(title))
-        .child(pill(String(list.length), t.dim, t))
-        .when(extra != null, (e) => e.child(pill(extra, t.ansi1 ?? t.blocked, t))))
+        .child(list.length || this.only === key ? this.quickPill(key, String(list.length), t.dim, t) : pill("0", t.dim, t))
+        .when(fix != null && (fix > 0 || this.only === "fix"), (e) => e.child(this.quickPill("fix", `${fix} to fix`, t.ansi1 ?? t.blocked, t))))
       .children(list.length
         ? (prefs().sort === "repo" ? this.groupRows(list, key, tagsOf, t) : list.map((p, i) => this.prRow(p, i, key, tagsOf(p), t)))
-        : [div().px(6).text_size(11).text_color(t.dim).child("Nothing waiting")]);
+        : [div().px(6).text_size(11).text_color(t.dim).truncate().child(empty)]);
   }
 
   // Worktrees this mod made, their PR now merged or closed: a click opens Herdr's own remove dialog.
@@ -469,8 +501,22 @@ export default class GithubPrs extends View {
           .child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10).text_color(t.ansi3 ?? t.done).child(w.state.toLowerCase()))));
   }
 
+  // The search box, in the header's free space (24 px, the header's height, so LIST_TOP still holds).
+  // Not a text field: the card keeps the keyboard and onKey adds each typed key (lib/search.js says why).
+  // The caret always shows: every open takes the keyboard (grab).
+  searchBox(t) {
+    return h_flex().id("gp-search").flex_1().min_w(0).h(24).px(8).gap(6).items_center().rounded(5).bg(t.raised)
+      .tooltip("Search by title, repo, number or branch. Esc clears it.")
+      .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
+      .child(h_flex().flex_1().min_w(0).items_center()
+        .when(!!this.query, (e) => e.child(div().min_w(0).truncate().whitespace_nowrap().text_color(t.foreground).child(this.query)))
+        .when(!this.menuPr && !this.menuUp(), (e) => e.child(div().flex_none().w(1).h(14).bg(t.accent))) // the caret
+        .when(!this.query, (e) => e.child(div().ml(2).truncate().text_color(t.dim).child("Type to search"))));
+  }
+
   card(t) {
-    const d = this.data;
+    const d = this.shown();
+    const narrowed = this.query.trim() !== "" || !!this.only;
     const cooling = Date.now() - this.fetchedAt < COOLDOWN;
     const body = v_flex().id("gp-body").on_size_change((sz) => { this.cardH = sz.height; }).w(PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
@@ -482,11 +528,11 @@ export default class GithubPrs extends View {
       });
     this.partOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
     const head = h_flex().gap(8).items_center().px(2)
+      .child(this.searchBox(t))
       .when(!!this.latest, (e) => e.child(div().id("gp-update").px(8).h(24).flex().items_center().rounded(5).border(1).border_color(t.accent).text_color(t.accent)
         .tooltip(`Replaces the files in mods/${MOD} with release ${this.latest} from GitHub`)
         .when(!this.updating, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.update(cx)))
         .child(this.updating ? "Updating…" : `Update to ${this.latest}`)))
-      .child(div().flex_1())
       .child(h_flex().id("gp-profile").gap(8).items_center().h(24).px(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Switch account")
         .on_click((_e, cx) => this.showAccounts(cx))
         .child(this.avatar(this.login(), 20, t))
@@ -502,13 +548,15 @@ export default class GithubPrs extends View {
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
       const add = (node, n, list = []) => { if (parts.length) parts.push(rule(t)); list.forEach((p) => this.partOf.set(p.url, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
-      if (this.finished.length) add(this.cleanSection(t), this.finished.length);
-      add(this.section("Review requested", d.review, "r", () => [], t), rowsOf(d.review), d.review);
-      add(this.section("My PRs", d.mine, "m", (p) => p.reasons, t, d.fix ? `${d.fix} to fix` : null), rowsOf(d.mine), d.mine);
-      add(this.section("Also involving me", d.other, "o", () => [], t), rowsOf(d.other), d.other);
-      if (!d.review.length && !d.mine.length && !d.other.length) parts.unshift(div().px(6).text_color(t.dim).child(`No open PRs for ${this.login()}.`));
-      const h = heights.reduce((a, b) => a + b, 0) + (heights.length - 1) * SECTION_GAP;
-      body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(10).h(Math.min(MAX_LIST_H, h)).overflow_y_scrollbar().children(parts));
+      const empty = !narrowed ? "Nothing waiting" : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all.";
+      if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length);
+      if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review), d.review);
+      if (!narrowed || d.mine.length || this.only === "mine" || this.only === "fix") add(this.section("My PRs", d.mine, "mine", (p) => p.reasons, t, d.fix, empty), rowsOf(d.mine), d.mine);
+      if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other), d.other);
+      if (!d.review.length && !d.mine.length && !d.other.length && (!narrowed || !this.only)) parts.unshift(div().px(6).text_color(t.dim).truncate()
+        .child(!narrowed ? `No open PRs for ${this.login()}.` : empty));
+      const h = heights.reduce((a, b) => a + b, 0) + Math.max(0, heights.length - 1) * SECTION_GAP;
+      body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(10).h(Math.min(MAX_LIST_H, Math.max(HEAD_H, h))).overflow_y_scrollbar().children(parts)); // HEAD_H: room for the no-match line
     } else {
       body.child(div().text_color(t.dim).child(this.error ?? "Loading…"));
     }

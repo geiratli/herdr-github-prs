@@ -5,3 +5,5 @@
   and Cole Bemis 2013-2022 (MIT, for the parts derived from Feather).
 - `mods/github-prs/icons/github.svg`: the GitHub mark from [Octicons](https://primer.style/octicons/),
   MIT License, Copyright (c) 2023 GitHub Inc.
+- `mods/github-prs/icons/pr-open.svg`, `pr-draft.svg`: the `git-pull-request` and `git-pull-request-draft` icons from
+  [Octicons](https://primer.style/octicons/), MIT License, Copyright (c) 2026 GitHub Inc.
