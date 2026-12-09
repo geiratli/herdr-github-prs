@@ -156,7 +156,7 @@ export default class GithubPrs extends View {
   // Take the keyboard once the card (or its next panel) has been drawn; retry, as the popover may settle after us.
   // Every open does this, by hover too, so typing goes to the search box at once.
   grab(cx) {
-    for (const ms of [80, 300, 700]) cx.timer.after(ms, () => { if (this.open && !this.handle.is_focused()) this.handle.focus(); });
+    for (const ms of [80, 300, 700]) cx.timer.after(ms, () => { if (this.open && this.panel === "list" && !this.menuUp() && !this.handle.is_focused()) this.handle.focus(); });
   }
 
   closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; cx.notify(); }
@@ -164,7 +164,7 @@ export default class GithubPrs extends View {
   // The search and the quick filter narrow the list and select the first match; the arrows, Enter and Esc work as before.
   // Like a click in the card, this keeps a card opened by hover open until Esc or a click outside.
   narrowTo(query, only, cx) {
-    this.query = query; this.only = only; this.kbd = true;
+    this.query = query; this.only = only; this.kbd = true; this.menuPr = null;
     this.selUrl = this.flat()[0]?.url ?? null;
     this.scroll.scroll_to_item(0);
     cx.notify();
@@ -175,16 +175,17 @@ export default class GithubPrs extends View {
     if (q !== null) return this.narrowTo(q, this.only, cx);
     if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
     if (this.menuPr) return this.menuKey(e, cx);
-    if (!this.kbd) { this.kbd = true; if (e.key === "down" || e.key === "up") return cx.notify(); } // a key keeps a card opened by hover open; the first arrow shows the selection
     const list = this.flat();
     const i = list.findIndex((p) => p.url === this.selUrl);
     if (e.key === "down" || e.key === "up") {
+      if (!this.kbd) { this.kbd = true; return cx.notify(); } // a key keeps a card opened by hover open; the first arrow shows the selection
       if (!list.length) return;
       const n = i < 0 ? 0 : (i + (e.key === "down" ? 1 : list.length - 1)) % list.length;
       this.selUrl = list[n].url;
       this.scroll.scroll_to_item(this.partOf.get(this.selUrl) ?? 0);
-    } else if ((e.key === "enter" || e.key === (this.top ? "left" : "right")) && i >= 0) this.menuFor(list[i], cx); // the arrow toward the side the menu opens on, or Enter
+    } else if ((e.key === "enter" || e.key === (this.top ? "left" : "right")) && i >= 0) { this.kbd = true; this.menuFor(list[i], cx); } // the arrow toward the side the menu opens on, or Enter
     else if (e.key === "escape") return this.query || this.only ? this.narrowTo("", this.query ? this.only : null, cx) : this.closeKeyboard(cx); // Esc empties the search, then the quick filter, then closes
+    else return;
     cx.notify();
   }
 
@@ -269,6 +270,7 @@ export default class GithubPrs extends View {
   setAccount(login, cx) {
     setShared(KEY_PREFS, { ...prefs(), account: login });
     this.reply = this.data = null;
+    this.query = ""; this.only = null;
     this.finished = [];
     this.fetchedAt = 0;
     this.busy = false;
@@ -468,7 +470,7 @@ export default class GithubPrs extends View {
   }
 
   // `key` names the section ("review", "mine", "other"), for its rows and its quick filter. `fix`: my PRs only.
-  section(title, list, key, tagsOf, t, fix = null) {
+  section(title, list, key, tagsOf, t, fix = null, empty = "Nothing waiting") {
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2; // gap to the section above, heading, gap
     if (!list.length) this.cursor += 17 + 2;
     return v_flex().gap(2)
@@ -478,7 +480,7 @@ export default class GithubPrs extends View {
         .when(fix != null && (fix > 0 || this.only === "fix"), (e) => e.child(this.quickPill("fix", `${fix} to fix`, t.ansi1 ?? t.blocked, t))))
       .children(list.length
         ? (prefs().sort === "repo" ? this.groupRows(list, key, tagsOf, t) : list.map((p, i) => this.prRow(p, i, key, tagsOf(p), t)))
-        : [div().px(6).text_size(11).text_color(t.dim).child("Nothing waiting")]);
+        : [div().px(6).text_size(11).text_color(t.dim).truncate().child(empty)]);
   }
 
   // Worktrees this mod made, their PR now merged or closed: a click opens Herdr's own remove dialog.
@@ -508,7 +510,7 @@ export default class GithubPrs extends View {
       .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
       .child(h_flex().flex_1().min_w(0).items_center()
         .when(!!this.query, (e) => e.child(div().min_w(0).truncate().whitespace_nowrap().text_color(t.foreground).child(this.query)))
-        .child(div().flex_none().w(1).h(14).bg(t.accent)) // the caret
+        .when(!this.menuPr && !this.menuUp(), (e) => e.child(div().flex_none().w(1).h(14).bg(t.accent))) // the caret
         .when(!this.query, (e) => e.child(div().ml(2).truncate().text_color(t.dim).child("Type to search"))));
   }
 
@@ -546,12 +548,13 @@ export default class GithubPrs extends View {
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
       const add = (node, n, list = []) => { if (parts.length) parts.push(rule(t)); list.forEach((p) => this.partOf.set(p.url, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
+      const empty = !narrowed ? "Nothing waiting" : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all.";
       if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length);
-      if (!narrowed || d.review.length) add(this.section("Review requested", d.review, "review", () => [], t), rowsOf(d.review), d.review);
-      if (!narrowed || d.mine.length) add(this.section("My PRs", d.mine, "mine", (p) => p.reasons, t, d.fix), rowsOf(d.mine), d.mine);
-      if (!narrowed || d.other.length) add(this.section("Also involving me", d.other, "other", () => [], t), rowsOf(d.other), d.other);
-      if (!d.review.length && !d.mine.length && !d.other.length) parts.unshift(div().px(6).text_color(t.dim).truncate()
-        .child(!narrowed ? `No open PRs for ${this.login()}.` : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all."));
+      if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review), d.review);
+      if (!narrowed || d.mine.length || this.only === "mine" || this.only === "fix") add(this.section("My PRs", d.mine, "mine", (p) => p.reasons, t, d.fix, empty), rowsOf(d.mine), d.mine);
+      if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other), d.other);
+      if (!d.review.length && !d.mine.length && !d.other.length && (!narrowed || !this.only)) parts.unshift(div().px(6).text_color(t.dim).truncate()
+        .child(!narrowed ? `No open PRs for ${this.login()}.` : empty));
       const h = heights.reduce((a, b) => a + b, 0) + Math.max(0, heights.length - 1) * SECTION_GAP;
       body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(10).h(Math.min(MAX_LIST_H, Math.max(HEAD_H, h))).overflow_y_scrollbar().children(parts)); // HEAD_H: room for the no-match line
     } else {
