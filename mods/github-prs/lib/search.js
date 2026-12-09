@@ -6,9 +6,11 @@ import { fuzzy } from "./repo.js";
 const words = (p) => `${p.title} ${p.repo} #${p.number} ${p.headRef ?? ""}`;
 
 // The card's lists cut down to the PRs that match; `fix` is counted again, so the "to fix" pill matches the rows.
-export const narrow = (data, query) => {
-  const mine = fuzzy(data.mine, query, words);
-  return { ...data, review: fuzzy(data.review, query, words), mine, other: fuzzy(data.other, query, words), fix: mine.filter((p) => p.reasons?.length).length };
+// `only` is a quick filter from a section's pill: "review", "mine", "other" (that section), "fix" (my PRs to fix).
+export const narrow = (data, query, only = null) => {
+  const keep = (name, list) => (!only || only === name || (only === "fix" && name === "mine") ? fuzzy(list, query, words) : []);
+  const mine = keep("mine", data.mine).filter((p) => only !== "fix" || p.reasons?.length);
+  return { ...data, review: keep("review", data.review), mine, other: keep("other", data.other), fix: mine.filter((p) => p.reasons?.length).length };
 };
 
 // The query after one key press, or null when the key isn't typing (an arrow, Enter, Esc, a cmd or ctrl chord).

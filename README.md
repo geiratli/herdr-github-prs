@@ -78,10 +78,13 @@ Bind a key in `~/.config/herdr-app/keys.json` (the key is yours to pick; `cmd-sh
 The key opens the card with the first PR selected. ↑/↓ move, Enter opens that PR's actions (↑/↓ and Enter again, or
 the letter or number shown), Esc goes back, then closes.
 
-Type to search: while the card has the keyboard (the key, or a click in the card), typing narrows the list to the PRs
-whose title, repo, number or branch match, and selects the first. The text shows in the box at the top. Every word must
-match, in any order. Esc empties the search first. A card opened by hover leaves your typing with the terminal until you
-click it.
+Type to search: the card takes the keyboard when it opens, by hover too, so you can type at once. Typing narrows the
+list to the PRs whose title, repo, number or branch match, and selects the first. Every word must match, in any order.
+A key or a click keeps a card opened by hover open until Esc or a click outside.
+
+Quick filters: click a section's count to show only that section, or **N to fix** to show only your PRs to fix. They
+work together with the search. Click the pill again to show all. Esc empties the search, then the quick filter, then
+closes the card.
 
 ## Settings (⚙ in the card)
 
