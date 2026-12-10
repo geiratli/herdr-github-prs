@@ -114,6 +114,30 @@ export const baseOf = (p, heads, usual) => {
   return { kind: p.base === usual.get(p.repo) ? "usual" : "other", text: `→ ${shortBranch(p.base)}`, tip: `Merges into ${p.base}` };
 };
 
+// Whose turn one of your PRs is, and the next step, from its details: "move" (yours to do), "wait" (on someone else)
+// or "draft". `rank` orders your moves: what blocks the merge first, a merge next, bot threads last (often noise).
+// Nobody asked and nobody approved means the next step is yours too: to ask for a review.
+export const turnOf = (p) => {
+  const { threads: th, reviewers } = p.focus;
+  const failing = p.ci === "FAILURE" || p.ci === "ERROR";
+  // `go`: good news, drawn green. `quiet`: bot threads, yours to answer but often noise, so drawn grey.
+  const move = (rank, step) => ({ group: "move", rank, step, ...(rank === 3 ? { go: true } : {}), ...(rank === 5 ? { quiet: true } : {}) });
+  const wait = (step) => ({ group: "wait", rank: 9, step });
+  const pending = reviewers.filter((r) => r.state === "PENDING");
+  if (p.draft) return { group: "draft", rank: 9, step: failing ? "Fix CI" : "" };
+  if (p.decision === "CHANGES_REQUESTED") return move(0, "Address changes");
+  if (failing) return move(1, "Fix CI");
+  if (th.people) return move(2, th.by.length === 1 ? `Answer ${th.by[0]}` : `Answer ${th.people} threads`);
+  if (p.ready) return move(3, "Merge");
+  if (!reviewers.length) return move(4, "Add a reviewer");
+  if (!pending.length && p.decision !== "APPROVED") return move(4, "Ask for a review");
+  if (th.bots) return move(5, `Answer bot (${th.bots})`);
+  if (p.decision === "APPROVED") return wait("CI running, then merge"); // approved and not ready: CI still running
+  if (pending.length) return wait(pending.length === 1 ? `Waiting on ${pending[0].login}` : `Waiting on ${pending.length} reviewers`);
+  return wait(th.mine ? "Waiting on replies" : "Waiting");
+};
+const GROUP = { move: 0, wait: 1, draft: 2 };
+
 // gh's reply as JSON, or null. `gh api graphql` exits 1 when GitHub adds `errors` (say, one PR it can't resolve),
 // yet stdout still has the data for the rest, so the data counts, whatever the exit code.
 export const replyOf = (r) => {
@@ -121,7 +145,9 @@ export const replyOf = (r) => {
 };
 
 // The card's lists with `focus` added to each PR that has details. With none, `data` comes back unchanged.
-export const withFocus = (data, details, now = Date.now()) => {
+// Your own PRs also get a `turn`. Sorted "attention" (the default), they are grouped by it: your moves, then
+// waiting, then drafts (`grouped`). `move` and `answer` count your moves and the PRs where a person wrote last.
+export const withFocus = (data, details, now = Date.now(), sort = "attention") => {
   if (!data || !details?.byId) return data;
   const all = [...data.review, ...data.mine, ...data.other];
   const known = all.filter((p) => details.byId[p.id]).map((p) => ({ ...p, base: details.byId[p.id].baseRefName }));
@@ -140,5 +166,12 @@ export const withFocus = (data, details, now = Date.now()) => {
       age: d.createdAt ? ago(d.createdAt, now) : null,
     } };
   };
-  return { ...data, review: data.review.map(add), mine: data.mine.map(add), other: data.other.map(add) };
+  const mine = data.mine.map(add).map((p) => (p.focus ? { ...p, focus: { ...p.focus, turn: turnOf(p) } } : p));
+  const grouped = sort === "attention" && mine.some((p) => p.focus);
+  const order = (p) => (p.focus ? GROUP[p.focus.turn.group] * 10 + p.focus.turn.rank : GROUP.wait * 10 + 9); // a row without details waits
+  return { ...data, review: data.review.map(add), other: data.other.map(add),
+    mine: grouped ? [...mine].sort((a, b) => order(a) - order(b)) : mine, // stable: recency kept within a group
+    grouped,
+    move: mine.filter((p) => p.focus?.turn.group === "move").length,
+    answer: mine.filter((p) => p.focus?.threads.people).length };
 };

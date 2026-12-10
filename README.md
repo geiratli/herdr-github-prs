@@ -6,8 +6,8 @@ in a git worktree made for its branch.
 
 ![The PR chip, hover card and click menu](preview.png)
 
-- **Chip:** `review` (asked of you), `mine` (your open PRs), `to fix` (changes requested or CI failing),
-  `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
+- **Chip:** `review` (asked of you), `your move` (your PRs that wait on you; before the reviewers load: `mine`
+  and `to fix`), `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
 - **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
   it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
@@ -86,8 +86,9 @@ list to the PRs whose title, repo, number or branch match, and selects the first
 A key or a click keeps a card opened by hover open until Esc or a click outside. A card opened by hover shows no
 selection, so there the first Enter on a worktree row only shows it, and the second removes.
 
-Quick filters: click a section's count to show only that section, **N to fix** to show only your PRs to fix, or
-**N ready** to show only your approved, ready-to-merge PRs. They work together with the search. Click the pill again
+Quick filters: click a section's count to show only that section, **N to answer** to show only your PRs where a
+person wrote last on an open thread, **N to fix** to show only your PRs to fix, or **N ready** to show only your
+approved, ready-to-merge PRs. They work together with the search. Click the pill again
 to show all. Esc empties the search, then the quick filter, then closes the card.
 
 ## What a row tells you
@@ -101,6 +102,11 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 - **Reviewers:** up to two avatars, then `+N`. The badge is the verdict: ✓ on green approved, ✕ on red changes asked,
   a ring still waiting, grey commented or dismissed. Hover for every name. A dashed `+ Reviewer` means no one yet.
   Bots never get an avatar: their threads show in the chip instead.
+- **Whose turn:** with the default sort, My PRs comes in three groups. **Your move**, in this order: changes asked,
+  CI failing, a person to answer, ready to merge, no reviewer to wait on, bot threads. **Waiting on others**: a
+  reviewer, or CI on an approved PR. **Drafts**, folded: click the heading to open them. A search or a quick filter
+  always shows drafts. Each row ends with its next step (`Answer bob`, `Merge`, `Waiting on carol`) where the status
+  pills were.
 - **A review asked of you** also shows its author, its size (`+1,102 −18`), a `risk …` label if it has one, and how
   long it has been open.
 
@@ -110,7 +116,7 @@ footer says why.
 ## Settings (⚙ in the card)
 
 - **GitHub account:** follow gh's active account (default) or pick a login. Nothing is switched globally.
-- **Sort:** needs attention first (default), recent activity, or grouped by repo.
+- **Sort:** needs attention first, grouped by whose turn (default), recent activity, or grouped by repo.
 - **Refresh:** 1, 3 (default), 5, 10 or 30 minutes.
 - **Filter:** only show, or never show, listed orgs or repos (`acme, acme/widgets`).
 - **Git folders:** where your repos live, per account, searched three levels deep. Folders of open spaces are

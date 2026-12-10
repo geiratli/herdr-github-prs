@@ -82,7 +82,8 @@ export default class GithubPrs extends View {
     this.kbd = false;      // opened with the key: stays until Escape, a pick, or a click outside
     this.selKey = null;    // keyboard selection (PR url or clean:<path>, so it survives a refresh)
     this.query = "";       // the search typed while the card has the keyboard; emptied when the card closes
-    this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix", "ready" or "other"; also emptied on close
+    this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix", "ready", "answer" or "other"; also emptied on close
+    this.foldDrafts = true; // My PRs grouped by turn: the Drafts group starts folded; a click on its heading opens it
     this.cleaning = new Set(); // worktree paths currently being removed (avoids double-triggering)
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
@@ -175,7 +176,7 @@ export default class GithubPrs extends View {
   // ---------- keyboard ----------
 
   isNarrowed() { return this.query.trim() !== "" || !!this.only; }
-  shown() { return this.data && narrow(this.data, this.query, this.only); } // the card's lists; this.data stays whole for the chip
+  shown() { return this.data && narrow(this.data, this.query, this.only, this.foldDrafts && !!this.data.grouped); } // the card's lists; this.data stays whole for the chip
   flat() { return navigable(this.shown(), this.finished, this.isNarrowed()); } // the order the card shows
 
   toggleKeyboard(cx) {
@@ -306,7 +307,7 @@ export default class GithubPrs extends View {
 
   apply() {
     if (!this.reply) return;
-    this.data = withFocus(summarize(this.reply, prefs(), prefs().sort), this.details);
+    this.data = withFocus(summarize(this.reply, prefs(), prefs().sort), this.details, Date.now(), prefs().sort);
     const urls = new Set([...this.data.review, ...this.data.mine, ...this.data.other].map((p) => p.url));
     return urls;
   }
@@ -417,8 +418,9 @@ export default class GithubPrs extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); this.showAccounts(cx); })
         .child(svg(`mods/${MOD}/icons/github.svg`).size(this.top ? 16 : 14).text_color(t.muted)))
       .child(stat("review", d?.review.length ?? 0, t.ansi3 ?? t.done))
-      .child(stat("mine", d?.mine.length ?? 0, t.foreground))
-      .child(stat("to fix", d?.fix ?? 0, t.ansi1 ?? t.blocked))
+      // With details, one count says what is yours to do (lib/focus.js turnOf); "to fix" is part of it.
+      .when(d?.move == null, (e) => e.child(stat("mine", d?.mine.length ?? 0, t.foreground)).child(stat("to fix", d?.fix ?? 0, t.ansi1 ?? t.blocked)))
+      .when(d?.move != null, (e) => e.child(stat("your move", d.move, t.ansi1 ?? t.blocked)))
       .child(stat("other", d?.other.length ?? 0, t.foreground))
       .when(this.finished.length > 0, (e) => e.child(stat("to clean", this.finished.length, t.ansi3 ?? t.done)))
       .when(this.error != null, (e) => e.child(div().text_color(t.ansi1 ?? t.blocked).child("!")));
@@ -595,19 +597,55 @@ export default class GithubPrs extends View {
       .child(text);
   }
 
-  // `key` names the section ("review", "mine", "other"), for its rows and its quick filter. `extra`: `{ fix, ready }` for my PRs.
+  // `key` names the section ("review", "mine", "other"), for its rows and its quick filter.
+  // `extra` for my PRs: `{ fix, ready, answer, folded, grouped }` (answer, folded and grouped only once the details are in).
   section(title, list, key, tagsOf, t, extra = null, empty = "Nothing waiting") {
+    const folded = extra?.folded ?? 0;
+    const total = list.length + folded;
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2; // gap to the section above, heading, gap
-    if (!list.length) this.cursor += 17 + 2;
+    if (!total) this.cursor += 17 + 2;
     return v_flex().gap(2)
       .child(h_flex().gap(6).items_center().px(6).h(20)
         .child(div().font_semibold().child(title))
-        .child(list.length || this.only === key ? this.quickPill(key, String(list.length), t.dim, t) : pill("0", t.dim, t))
+        .child(total || this.only === key ? this.quickPill(key, String(total), t.dim, t) : pill("0", t.dim, t))
+        .when(extra?.answer != null && (extra.answer > 0 || this.only === "answer"), (e) => e.child(this.quickPill("answer", `${extra.answer} to answer`, t.ansi1 ?? t.blocked, t)))
         .when(extra?.fix != null && (extra.fix > 0 || this.only === "fix"), (e) => e.child(this.quickPill("fix", `${extra.fix} to fix`, t.ansi1 ?? t.blocked, t)))
         .when(extra?.ready != null && (extra.ready > 0 || this.only === "ready"), (e) => e.child(this.quickPill("ready", `${extra.ready} ready`, t.ansi2 ?? t.done, t))))
-      .children(list.length
-        ? (prefs().sort === "repo" ? this.groupRows(list, key, tagsOf, t) : list.map((p, i) => this.prRow(p, i, key, tagsOf(p), t)))
+      .children(total
+        ? (extra?.grouped ? this.turnRows(list, key, tagsOf, t, folded) : prefs().sort === "repo" ? this.groupRows(list, key, tagsOf, t) : list.map((p, i) => this.prRow(p, i, key, tagsOf(p), t)))
         : [div().px(6).text_size(11).text_color(t.dim).truncate().child(empty)]);
+  }
+
+  // My PRs grouped by whose turn it is (lib/focus.js turnOf), a dim heading above each group. A click on the Drafts
+  // heading folds or opens them. A search or a quick filter always shows drafts (lib/search.js narrow), so then it can't fold.
+  turnRows(list, key, tagsOf, t, folded) {
+    const NAMES = { move: "Your move", wait: "Waiting on others", draft: "Drafts" };
+    const foldable = !this.isNarrowed();
+    const count = (g) => list.filter((p) => p.focus?.turn.group === g).length + (g === "draft" ? folded : 0);
+    const head = (g) => {
+      this.cursor += 18 + 2; // fixed height, gap
+      const drafts = g === "draft" && foldable;
+      return h_flex().id(`gp-turn-${g}`).h(18).px(6).gap(4).items_center().text_size(10.5).text_color(t.dim)
+        .when(drafts, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).tooltip(folded ? "Show drafts" : "Hide drafts")
+          .on_click((_e, cx) => this.toggleDrafts(cx)))
+        .child(`${NAMES[g]} \u00b7 ${count(g)}`)
+        .when(drafts, (e) => e.child(folded ? "\u25b8" : "\u25be"));
+    };
+    const rows = [];
+    let last = null;
+    list.forEach((p, i) => {
+      const g = p.focus?.turn.group ?? "wait"; // a row the details missed sits with the waiting ones
+      if (g !== last) { rows.push(head(g)); last = g; }
+      rows.push(this.prRow(p, i, key, tagsOf(p), t));
+    });
+    if (folded) rows.push(head("draft"));
+    return rows;
+  }
+
+  toggleDrafts(cx) {
+    this.foldDrafts = !this.foldDrafts;
+    if (!this.flat().some((x) => x.key === this.selKey)) this.selKey = this.flat()[0]?.key ?? null; // the selected draft was folded away
+    cx.notify();
   }
 
   // Worktrees this mod made, their PR now merged or closed: a click or Enter opens Herdr's own remove dialog.
@@ -680,7 +718,8 @@ export default class GithubPrs extends View {
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
       const add = (node, n, keys = []) => { if (parts.length) parts.push(rule(t)); keys.forEach((k) => this.partOf.set(k, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
-      const mineTags = (p) => [
+      const turn = (p) => p.focus.turn.step ? [{ text: p.focus.turn.step, color: p.focus.turn.go ? (t.ansi2 ?? t.done) : p.focus.turn.group === "wait" || p.focus.turn.quiet ? t.dim : (t.ansi1 ?? t.blocked) }] : [];
+      const mineTags = (p) => p.focus?.turn ? turn(p) : [ // the next step says what "CI failing" or "ready to merge" said
         ...p.reasons.map((text) => ({ text, color: t.ansi1 ?? t.blocked })),
         ...(p.ready
           ? [{ text: "ready to merge", color: t.ansi2 ?? t.done }]
@@ -691,7 +730,9 @@ export default class GithubPrs extends View {
       const empty = !narrowed ? "Nothing waiting" : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all.";
       if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length, this.finished.map(cleanKey));
       if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review), d.review.map((p) => p.url));
-      if (!narrowed || d.mine.length || this.only === "mine" || this.only === "fix" || this.only === "ready") add(this.section("My PRs", d.mine, "mine", mineTags, t, { fix: d.fix, ready: d.ready }, empty), rowsOf(d.mine), d.mine.map((p) => p.url));
+      const mineExtra = { fix: d.fix, ready: d.ready, answer: d.answer, folded: d.folded, grouped: d.grouped };
+      const turnHeads = d.grouped ? new Set(d.mine.map((p) => p.focus?.turn.group)).size + (d.folded ? 1 : 0) : 0;
+      if (!narrowed || d.mine.length || ["mine", "fix", "ready", "answer"].includes(this.only)) add(this.section("My PRs", d.mine, "mine", mineTags, t, mineExtra, empty), rowsOf(d.mine) + turnHeads * 0.45, d.mine.map((p) => p.url)); // a turn heading is ~20 px of a 46 px row
       if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other), d.other.map((p) => p.url));
       if (!d.review.length && !d.mine.length && !d.other.length && (!narrowed || !this.only)) parts.unshift(div().px(6).text_color(t.dim).truncate()
         .child(!narrowed ? `No open PRs for ${this.login()}.` : empty));

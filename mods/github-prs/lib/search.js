@@ -13,18 +13,26 @@ export const navigable = (data, finished, narrowed) => [
 // What a query is matched against. Every typed word must appear, in any order, case ignored (fuzzy).
 const words = (p) => `${p.title} ${p.repo} #${p.number} ${p.headRef ?? ""}`;
 
-// The card's lists cut down to the PRs that match; `fix` and `ready` are counted again, so the pills match the rows.
-// `only` is a quick filter from a section's pill: "review", "mine", "other" (that section), "fix" (my PRs to fix), "ready" (my ready PRs).
-export const narrow = (data, query, only = null) => {
-  const keep = (name, list) => (!only || only === name || ((only === "fix" || only === "ready") && name === "mine") ? fuzzy(list, query, words) : []);
-  const mine = keep("mine", data.mine).filter((p) => (only !== "fix" || p.reasons?.length) && (only !== "ready" || p.ready));
+// The card's lists cut down to the PRs that match; `fix`, `ready` and `answer` are counted again, so the pills match the rows.
+// `only` is a quick filter from a section's pill: "review", "mine", "other" (that section), "fix" (my PRs to fix), "ready" (my ready PRs),
+// "answer" (my PRs where a person wrote last on an open thread).
+// `fold` hides my drafts (the card's folded Drafts group) unless a search or a quick filter is on, so a search still finds them.
+// `folded` says how many it hid; the counts include them, so "2 to fix" stays true when the failing PRs are drafts.
+const MINE_FILTERS = new Set(["fix", "ready", "answer"]);
+export const narrow = (data, query, only = null, fold = false) => {
+  const keep = (name, list) => (!only || only === name || (MINE_FILTERS.has(only) && name === "mine") ? fuzzy(list, query, words) : []);
+  const answers = (p) => !!p.focus?.threads.people;
+  const all = keep("mine", data.mine).filter((p) => (only !== "fix" || p.reasons?.length) && (only !== "ready" || p.ready) && (only !== "answer" || answers(p)));
+  const hide = fold && !query.trim() && !only;
+  const mine = hide ? all.filter((p) => p.focus?.turn?.group !== "draft") : all;
   return {
     ...data,
     review: keep("review", data.review),
     mine,
     other: keep("other", data.other),
-    fix: mine.filter((p) => p.reasons?.length).length,
-    ready: mine.filter((p) => p.ready).length,
+    fix: all.filter((p) => p.reasons?.length).length,
+    ready: all.filter((p) => p.ready).length,
+    ...(data.answer != null ? { answer: all.filter(answers).length, folded: all.length - mine.length } : {}),
   };
 };
 

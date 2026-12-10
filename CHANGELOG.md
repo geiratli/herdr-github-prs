@@ -9,6 +9,10 @@
 - **Reviewers at a glance:** avatars with a verdict badge (✓ approved, ✕ changes asked, a ring while waiting), `+N`
   past two, and a dashed `+ Reviewer` when there is none.
 - **Reviews asked of you** show the author, the size, a `risk` label and the age, to tell a quick review from a long one.
+- **Whose turn:** My PRs is grouped into Your move, Waiting on others and Drafts (folded), and each row ends with
+  its next step: `Address changes`, `Fix CI`, `Answer bob`, `Merge`, `Add a reviewer`, `Waiting on carol`.
+- The chip counts **your move** in place of `mine` and `to fix`.
+- **N to answer:** a quick filter for your PRs where a person wrote last on an open thread.
 - The details come from one extra GraphQL query by PR id (10 points for 18 PRs), so the four searches stay as fast as
   before. With no details, the card looks as it did.
 
