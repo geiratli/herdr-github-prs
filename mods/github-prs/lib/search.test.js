@@ -1,13 +1,14 @@
 // Run: node lib/search.test.js
 import assert from "node:assert";
-import { narrow, typed } from "./search.js";
+import { cleanKey, narrow, navigable, typed } from "./search.js";
 
-const pr = (number, title, repo, headRef, reasons = []) => ({ number, title, repo, headRef, url: `u${number}`, reasons });
+const pr = (number, title, repo, headRef, reasons = [], ready = false) => ({ number, title, repo, headRef, url: `u${number}`, reasons, ready });
 const data = {
   review: [pr(1, "Fix login redirect", "acme/web", "fix/login")],
-  mine: [pr(2, "Add search to the card", "acme/herdr", "feat/search"), pr(3, "Bump deps", "acme/web", "deps", ["CI failing"])],
+  mine: [pr(2, "Add search to the card", "acme/herdr", "feat/search", [], true), pr(3, "Bump deps", "acme/web", "deps", ["CI failing"])],
   other: [pr(1201, "Client skills", "other/flow", "skills")],
   fix: 1,
+  ready: 1,
 };
 const nums = (d) => [d.review, d.mine, d.other].map((l) => l.map((p) => p.number));
 
@@ -22,8 +23,10 @@ assert.deepEqual(nums(narrow(data, "#1201")), [[], [], [1201]]);
 assert.deepEqual(nums(narrow(data, "#1")), [[1], [], [1201]]);
 assert.deepEqual(nums(narrow(data, "feat/")), [[], [2], []]);         // branch
 assert.deepEqual(nums(narrow(data, "nothing here")), [[], [], []]);
-assert.equal(narrow(data, "web").fix, 1);                             // "to fix" counts the shown rows only
+assert.equal(narrow(data, "web").fix, 1);                             // "to fix" and "ready" count the shown rows only
+assert.equal(narrow(data, "web").ready, 0);
 assert.equal(narrow(data, "herdr").fix, 0);
+assert.equal(narrow(data, "herdr").ready, 1);
 
 const k = (key, extra = {}) => ({ key, modifiers: {}, ...extra });
 assert.equal(typed("", k("a", { key_char: "a" })), "a");
@@ -43,4 +46,14 @@ assert.equal(typed("ab", k("backspace")), "a");
 assert.equal(typed("añ", k("backspace")), "a");
 assert.equal(typed("a\u{1F600}", k("backspace")), "a");              // a whole emoji, not half of one
 assert.equal(typed("", k("backspace")), null);                        // nothing to delete: not a filter key
+
+const finished = [{ path: "/wt/a", label: "repo#10", state: "CLOSED" }];
+assert.deepEqual(navigable(data, finished, false).map((x) => [x.kind, x.key]), [
+  ["clean", cleanKey(finished[0])],
+  ["pr", "u1"], ["pr", "u2"], ["pr", "u3"], ["pr", "u1201"],
+]);
+assert.deepEqual(navigable(data, finished, true).map((x) => [x.kind, x.key]), [
+  ["pr", "u1"], ["pr", "u2"], ["pr", "u3"], ["pr", "u1201"],
+]);
+assert.deepEqual(navigable(null, finished, false).map((x) => x.key), [cleanKey(finished[0])]);
 console.log("ok");

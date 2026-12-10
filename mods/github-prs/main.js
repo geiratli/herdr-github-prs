@@ -12,7 +12,7 @@ import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots } from "./lib/actions.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
-import { narrow, typed } from "./lib/search.js";
+import { cleanKey, narrow, navigable, typed } from "./lib/search.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
@@ -67,11 +67,12 @@ export default class GithubPrs extends View {
     cx.bind_keys([{ keystroke: "enter", action: "gp-enter", context: "GithubPrsCard" }]);
     this.handle = cx.focus_handle(); // keyboard: the card takes it when opened with the key (keys.json → github-prs.toggle)
     this.scroll = ScrollHandle.new();
-    this.partOf = new Map(); // PR url → index of its section in the list, to scroll the selection into view
+    this.partOf = new Map(); // row key → index of its section in the list, to scroll the selection into view
     this.kbd = false;      // opened with the key: stays until Escape, a pick, or a click outside
-    this.selUrl = null;    // keyboard selection (by url, so it survives a refresh)
+    this.selKey = null;    // keyboard selection (PR url or clean:<path>, so it survives a refresh)
     this.query = "";       // the search typed while the card has the keyboard; emptied when the card closes
-    this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix" or "other"; also emptied on close
+    this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix", "ready" or "other"; also emptied on close
+    this.cleaning = new Set(); // worktree paths currently being removed (avoids double-triggering)
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
     this.sizes = new Map(); // PR url → measured row height
@@ -133,22 +134,43 @@ export default class GithubPrs extends View {
   }
 
   // The PR card draws above dialogs, so it closes first.
-  openPicker(cx) {
+  closeCard(cx) {
     this.seq++; this.over = { trigger: false, card: false };
     this.open = false; this.kbd = false; this.panel = "list"; this.menuPr = null;
     cx?.notify();
+  }
+
+  openPicker(cx) {
+    this.closeCard(cx);
     openOverlay({ mod: MOD, kind: "dialog", width: 580, height: 540, props: { picker: true } });
+  }
+
+  clean(w, cx) {
+    if (this.cleaning.has(w.path)) return;
+    this.cleaning.add(w.path);
+    cx.spawn(async (cx) => {
+      try {
+        if (await removeWorktree(w, () => this.closeCard(cx))) {
+          this.finished = this.finished.filter((x) => x.path !== w.path);
+          if (this.selKey === cleanKey(w)) this.selKey = this.flat()[0]?.key ?? null;
+          cx.notify();
+        }
+      } finally {
+        this.cleaning.delete(w.path);
+      }
+    });
   }
 
   // ---------- keyboard ----------
 
+  isNarrowed() { return this.query.trim() !== "" || !!this.only; }
   shown() { return this.data && narrow(this.data, this.query, this.only); } // the card's lists; this.data stays whole for the chip
-  flat() { const d = this.shown(); return d ? [...d.review, ...d.mine, ...d.other] : []; } // the order the card shows
+  flat() { return navigable(this.shown(), this.finished, this.isNarrowed()); } // the order the card shows
 
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
     this.kbd = true; this.open = true; this.panel = "list";
-    this.selUrl = this.flat()[0]?.url ?? null;
+    this.selKey = this.flat()[0]?.key ?? null;
     this.grab(cx);
     cx.notify();
   }
@@ -165,7 +187,7 @@ export default class GithubPrs extends View {
   // Like a click in the card, this keeps a card opened by hover open until Esc or a click outside.
   narrowTo(query, only, cx) {
     this.query = query; this.only = only; this.kbd = true; this.menuPr = null;
-    this.selUrl = this.flat()[0]?.url ?? null;
+    this.selKey = this.flat()[0]?.key ?? null;
     this.scroll.scroll_to_item(0);
     cx.notify();
   }
@@ -176,15 +198,20 @@ export default class GithubPrs extends View {
     if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
     if (this.menuPr) return this.menuKey(e, cx);
     const list = this.flat();
-    const i = list.findIndex((p) => p.url === this.selUrl);
+    const i = list.findIndex((x) => x.key === this.selKey);
     if (e.key === "down" || e.key === "up") {
       if (!this.kbd) { this.kbd = true; return cx.notify(); } // a key keeps a card opened by hover open; the first arrow shows the selection
       if (!list.length) return;
       const n = i < 0 ? 0 : (i + (e.key === "down" ? 1 : list.length - 1)) % list.length;
-      this.selUrl = list[n].url;
-      this.scroll.scroll_to_item(this.partOf.get(this.selUrl) ?? 0);
-    } else if ((e.key === "enter" || e.key === (this.top ? "left" : "right")) && i >= 0) { this.kbd = true; this.menuFor(list[i], cx); } // the arrow toward the side the menu opens on, or Enter
-    else if (e.key === "escape") return this.query || this.only ? this.narrowTo("", this.query ? this.only : null, cx) : this.closeKeyboard(cx); // Esc empties the search, then the quick filter, then closes
+      this.selKey = list[n].key;
+      this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
+    } else if (i >= 0 && list[i].kind === "clean" && e.key === "enter") {
+      this.kbd = true;
+      return this.clean(list[i].item, cx);
+    } else if (i >= 0 && list[i].kind === "pr" && (e.key === "enter" || e.key === (this.top ? "left" : "right"))) {
+      this.kbd = true;
+      this.menuFor(list[i].item, cx); // the arrow toward the side the menu opens on, or Enter
+    } else if (e.key === "escape") return this.query || this.only ? this.narrowTo("", this.query ? this.only : null, cx) : this.closeKeyboard(cx); // Esc empties the search, then the quick filter, then closes
     else return;
     cx.notify();
   }
@@ -241,7 +268,7 @@ export default class GithubPrs extends View {
     const seq = ++this.seq;
     const over = () => this.over.trigger || this.over.card;
     if (over() && !this.open) {
-      cx.timer.after(OPEN_DELAY, (cx) => { if (seq === this.seq && over()) { this.open = true; this.selUrl = this.flat()[0]?.url ?? null; this.grab(cx); cx.notify(); } });
+      cx.timer.after(OPEN_DELAY, (cx) => { if (seq === this.seq && over()) { this.open = true; this.selKey = this.flat()[0]?.key ?? null; this.grab(cx); cx.notify(); } });
     } else if (!over() && this.open) {
       const tryClose = (cx) => {
         if (seq !== this.seq || over()) return;
@@ -429,9 +456,9 @@ export default class GithubPrs extends View {
     this.cursor += (this.sizes.get(p.url) ?? ROW_H) + 2; // + the gap below
     const arrow = (g) => div().flex_none().px(2).text_size(14).text_color(t.muted).tooltip(`Press ${g} for actions`).child(g); // points to where the menu opens
     return h_flex().id(`gp-${key}-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
-      .when(this.kbd && this.top, (e) => e.child(p.url === this.selUrl ? arrow("←") : div().flex_none().w(18))) // a gap on the other rows, so the text doesn't jump
+      .when(this.kbd && this.top, (e) => e.child(p.url === this.selKey ? arrow("←") : div().flex_none().w(18))) // a gap on the other rows, so the text doesn't jump
       .hover((s) => s.bg(t.hover))
-      .when(this.kbd && p.url === this.selUrl, (e) => e.bg(t.selected))
+      .when(this.kbd && p.url === this.selKey, (e) => e.bg(t.selected))
       .tooltip(`${p.title}\n${p.repo}#${p.number}`)
       .on_size_change((sz) => this.sizes.set(p.url, sz.height))
       .on_mouse_down("left", (e, cx) => this.pick(e, p, cx))
@@ -442,8 +469,8 @@ export default class GithubPrs extends View {
         .child(div().truncate().text_color(t.foreground).child(p.title))
         .child(h_flex().gap(6).items_center()
           .child(div().flex_none().text_size(11).text_color(t.dim).child(`${p.repo.split("/").pop()}#${p.number}`))
-          .children(tags.map((g) => pill(g, t.ansi1 ?? t.blocked, t)))))
-      .when(this.kbd && !this.top, (e) => e.child(p.url === this.selUrl ? arrow("→") : div().flex_none().w(18)));
+          .children(tags.map((g) => pill(g.text, g.color, t)))))
+      .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18)));
   }
 
   // Grouped by repo: a shaded repo header above each group's first row.
@@ -459,7 +486,7 @@ export default class GithubPrs extends View {
     return rows;
   }
 
-  // A quick filter: a section's count shows only that section, "N to fix" only my PRs to fix. A second click shows all.
+  // A quick filter: a section's count shows only that section, "N to fix" only my PRs to fix, "N ready" only my ready PRs. A second click shows all.
   quickPill(only, text, color, t) {
     const on = this.only === only;
     return div().id(`gp-only-${only}`).flex_none().px(6).h(16).flex().items_center().rounded(8).text_size(10).cursor_pointer()
@@ -469,36 +496,42 @@ export default class GithubPrs extends View {
       .child(text);
   }
 
-  // `key` names the section ("review", "mine", "other"), for its rows and its quick filter. `fix`: my PRs only.
-  section(title, list, key, tagsOf, t, fix = null, empty = "Nothing waiting") {
+  // `key` names the section ("review", "mine", "other"), for its rows and its quick filter. `extra`: `{ fix, ready }` for my PRs.
+  section(title, list, key, tagsOf, t, extra = null, empty = "Nothing waiting") {
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2; // gap to the section above, heading, gap
     if (!list.length) this.cursor += 17 + 2;
     return v_flex().gap(2)
       .child(h_flex().gap(6).items_center().px(6).h(20)
         .child(div().font_semibold().child(title))
         .child(list.length || this.only === key ? this.quickPill(key, String(list.length), t.dim, t) : pill("0", t.dim, t))
-        .when(fix != null && (fix > 0 || this.only === "fix"), (e) => e.child(this.quickPill("fix", `${fix} to fix`, t.ansi1 ?? t.blocked, t))))
+        .when(extra?.fix != null && (extra.fix > 0 || this.only === "fix"), (e) => e.child(this.quickPill("fix", `${extra.fix} to fix`, t.ansi1 ?? t.blocked, t)))
+        .when(extra?.ready != null && (extra.ready > 0 || this.only === "ready"), (e) => e.child(this.quickPill("ready", `${extra.ready} ready`, t.ansi2 ?? t.done, t))))
       .children(list.length
         ? (prefs().sort === "repo" ? this.groupRows(list, key, tagsOf, t) : list.map((p, i) => this.prRow(p, i, key, tagsOf(p), t)))
         : [div().px(6).text_size(11).text_color(t.dim).truncate().child(empty)]);
   }
 
-  // Worktrees this mod made, their PR now merged or closed: a click opens Herdr's own remove dialog.
+  // Worktrees this mod made, their PR now merged or closed: a click or Enter opens Herdr's own remove dialog.
   cleanSection(t) {
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2 + this.finished.length * (28 + 2);
+    const hint = () => div().flex_none().w(18).flex().justify_center().text_size(12).text_color(t.muted).tooltip("Press Enter to remove").child("↵");
     return v_flex().gap(2)
       .child(h_flex().gap(6).items_center().px(6).h(20)
         .child(div().font_semibold().child("Worktrees to clean up")).child(pill(String(this.finished.length), t.dim, t)))
-      .children(this.finished.map((w, i) =>
-        h_flex().id(`gp-clean-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
-          .hover((s) => s.bg(t.hover)).tooltip(`Remove ${w.path}`)
-          .on_click((_e, cx) => cx.spawn(async (cx) => {
-            if (await removeWorktree(w)) { this.finished = this.finished.filter((x) => x.path !== w.path); cx.notify(); }
-          }))
+      .children(this.finished.map((w, i) => {
+        const selected = this.kbd && this.selKey === cleanKey(w);
+        return h_flex().id(`gp-clean-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
+          .when(this.kbd && this.top, (e) => e.child(selected ? hint() : div().flex_none().w(18)))
+          .hover((s) => s.bg(t.hover))
+          .when(selected, (e) => e.bg(t.selected))
+          .tooltip(`Remove ${w.path}`)
+          .on_click((_e, cx) => this.clean(w, cx))
           .child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim).flex_none())
           .child(div().flex_none().text_size(11).text_color(t.dim).child(w.label))
           .child(div().flex_1())
-          .child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10).text_color(t.ansi3 ?? t.done).child(w.state.toLowerCase()))));
+          .child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10).text_color(t.ansi3 ?? t.done).child(w.state.toLowerCase()))
+          .when(this.kbd && !this.top, (e) => e.child(selected ? hint() : div().flex_none().w(18)));
+      }));
   }
 
   // The search box, in the header's free space (24 px, the header's height, so LIST_TOP still holds).
@@ -516,14 +549,14 @@ export default class GithubPrs extends View {
 
   card(t) {
     const d = this.shown();
-    const narrowed = this.query.trim() !== "" || !!this.only;
+    const narrowed = this.isNarrowed();
     const cooling = Date.now() - this.fetchedAt < COOLDOWN;
     const body = v_flex().id("gp-body").on_size_change((sz) => { this.cardH = sz.height; }).w(PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
       .track_focus(this.handle).key_context("GithubPrsCard").on_key_down((e, cx) => this.onKey(e, cx))
       .on_action("gp-enter", (_e, cx) => this.onKey({ key: "enter", modifiers: {} }, cx))
       .on_mouse_down("left", (_e, cx) => { // a click in the card also hands it the arrow keys (and keeps it open until Esc or a click outside)
-        if (!this.kbd) { this.kbd = true; this.selUrl ??= this.flat()[0]?.url ?? null; }
+        if (!this.kbd) { this.kbd = true; this.selKey ??= this.flat()[0]?.key ?? null; }
         this.handle.focus(); cx.notify();
       });
     this.partOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
@@ -547,12 +580,20 @@ export default class GithubPrs extends View {
       const parts = [];
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
-      const add = (node, n, list = []) => { if (parts.length) parts.push(rule(t)); list.forEach((p) => this.partOf.set(p.url, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
+      const add = (node, n, keys = []) => { if (parts.length) parts.push(rule(t)); keys.forEach((k) => this.partOf.set(k, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
+      const mineTags = (p) => [
+        ...p.reasons.map((text) => ({ text, color: t.ansi1 ?? t.blocked })),
+        ...(p.ready
+          ? [{ text: "ready to merge", color: t.ansi2 ?? t.done }]
+          : p.decision === "APPROVED"
+            ? [{ text: "approved", color: t.ansi2 ?? t.done }]
+            : []),
+      ];
       const empty = !narrowed ? "Nothing waiting" : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all.";
-      if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length);
-      if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review), d.review);
-      if (!narrowed || d.mine.length || this.only === "mine" || this.only === "fix") add(this.section("My PRs", d.mine, "mine", (p) => p.reasons, t, d.fix, empty), rowsOf(d.mine), d.mine);
-      if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other), d.other);
+      if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length, this.finished.map(cleanKey));
+      if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review), d.review.map((p) => p.url));
+      if (!narrowed || d.mine.length || this.only === "mine" || this.only === "fix" || this.only === "ready") add(this.section("My PRs", d.mine, "mine", mineTags, t, { fix: d.fix, ready: d.ready }, empty), rowsOf(d.mine), d.mine.map((p) => p.url));
+      if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other), d.other.map((p) => p.url));
       if (!d.review.length && !d.mine.length && !d.other.length && (!narrowed || !this.only)) parts.unshift(div().px(6).text_color(t.dim).truncate()
         .child(!narrowed ? `No open PRs for ${this.login()}.` : empty));
       const h = heights.reduce((a, b) => a + b, 0) + Math.max(0, heights.length - 1) * SECTION_GAP;
