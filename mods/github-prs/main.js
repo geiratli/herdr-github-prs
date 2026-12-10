@@ -13,6 +13,7 @@ import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, pre
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, typed } from "./lib/search.js";
+import { chunks, detailsQuery, parseDetails, replyOf, withFocus } from "./lib/focus.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
@@ -40,6 +41,15 @@ const CLOSE_DELAY = 300;       // ms, lets the pointer cross from the bar to the
 const pill = (text, color, t) => div().flex_none().px(6).h(16).flex().items_center().rounded(8).bg(t.raised).text_size(10).text_color(color).child(text);
 const ciColor = (ci, t) => ({ SUCCESS: t.ansi2 ?? t.done, FAILURE: t.ansi1 ?? t.blocked, ERROR: t.ansi1 ?? t.blocked, PENDING: t.ansi3 ?? t.done, EXPECTED: t.ansi3 ?? t.done })[ci] ?? t.border;
 const rule = (t) => div().h(1).bg(t.border).flex_none();
+// A reviewer's verdict, as the badge on their avatar and in words. A colour alone can't tell them apart, so each has a mark too.
+const VERDICT = {
+  APPROVED: { word: "approved", glyph: "✓", color: (t) => t.ansi2 ?? t.done },
+  CHANGES_REQUESTED: { word: "changes asked", glyph: "✕", color: (t) => t.ansi1 ?? t.blocked },
+  PENDING: { word: "waiting", glyph: "", color: (t) => t.ansi3 ?? t.done }, // drawn as a ring
+  COMMENTED: { word: "commented", glyph: "", color: (t) => t.muted },
+  DISMISSED: { word: "dismissed", glyph: "", color: (t) => t.muted },
+};
+const FOCUS_W = 104; // px for the threads and reviewers chips at a row's right, so they line up from row to row
 const iconButton = (id, icon, label, onClick, t, enabled = true) =>
   div().id(id).size(24).rounded(5).flex().items_center().justify_center().tooltip(label)
     .when(enabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)))
@@ -54,6 +64,7 @@ export default class GithubPrs extends View {
     this.avatars = new Set(); // logins whose avatar file exists
     this.accounts = [];    // gh logins on github.com, active first
     this.data = null;      // { review, mine, other, fix } once a fetch worked
+    this.details = null;   // { me, byId }: each PR's reviewers, threads and base (lib/focus.js); null draws the rows as before
     this.finished = [];    // worktrees we made whose PR is merged or closed
     this.error = null;     // last failure, shown dim; the old data stays
     this.busy = false;
@@ -295,14 +306,14 @@ export default class GithubPrs extends View {
 
   apply() {
     if (!this.reply) return;
-    this.data = summarize(this.reply, prefs(), prefs().sort);
+    this.data = withFocus(summarize(this.reply, prefs(), prefs().sort), this.details);
     const urls = new Set([...this.data.review, ...this.data.mine, ...this.data.other].map((p) => p.url));
     return urls;
   }
 
   setAccount(login, cx) {
     setShared(KEY_PREFS, { ...prefs(), account: login });
-    this.reply = this.data = null;
+    this.reply = this.data = this.details = null;
     this.query = ""; this.only = null;
     this.finished = [];
     this.fetchedAt = 0;
@@ -331,6 +342,8 @@ export default class GithubPrs extends View {
         this.reply = JSON.parse(r.stdout);
         const urls = this.apply();
         this.error = null;
+        cx.notify(); // the rows show now; their details follow
+        await this.fetchDetails(cx);
         const a = await exec("sh", [`${mod}/accounts.sh`]).catch(() => null);
         if (a?.code === 0) this.accounts = a.stdout.split("\n").map((x) => x.trim()).filter(Boolean);
         this.loadAvatars(this.accounts, cx);
@@ -342,6 +355,28 @@ export default class GithubPrs extends View {
       this.busy = false;
       cx.notify();
     });
+  }
+
+  // Reviewers, threads and base for every listed PR, in one query per DETAIL_CHUNK ids (lib/focus.js says why not in
+  // the searches). A failed part leaves its rows as they were and shows in the footer; the parts that worked still count.
+  async fetchDetails(cx) {
+    if (!this.data) return; // an account switch emptied the list
+    const account = prefs().account;
+    const ids = [...new Set([...this.data.review, ...this.data.mine, ...this.data.other].map((p) => p.id).filter(Boolean))];
+    const asks = await Promise.allSettled(chunks(ids).map(async (part) => {
+      const r = await gh(["api", "graphql", "-f", `query=${detailsQuery(part)}`]);
+      const reply = replyOf(r);
+      if (!reply) throw new Error((r.stderr || "gh failed").trim().split("\n")[0]);
+      return reply;
+    }));
+    if (prefs().account !== account || !this.data) return; // the account changed meanwhile: these are the old one's
+    const failed = asks.find((a) => a.status === "rejected");
+    if (failed) this.error = `Reviewers and threads: ${failed.reason?.message ?? failed.reason}`;
+    if (failed && !asks.some((a) => a.status === "fulfilled")) return; // nothing new: keep the last details
+    this.details = parseDetails(asks.filter((a) => a.status === "fulfilled").map((a) => a.value));
+    this.apply();
+    const people = Object.values(this.details.byId).flatMap((d) => [...(d.latestReviews?.nodes ?? []).map((r) => r?.author), ...(d.reviewRequests?.nodes ?? []).map((q) => q?.requestedReviewer)]);
+    this.loadAvatars([...new Set(people.filter((a) => a?.__typename === "User" && a.login).map((a) => a.login))], cx);
   }
 
   // ---------- updates ----------
@@ -473,10 +508,68 @@ export default class GithubPrs extends View {
         .child(svg(`mods/${MOD}/icons/${p.draft ? "pr-draft" : "pr-open"}.svg`).size(14).text_color(p.draft ? t.muted : (t.ansi2 ?? t.done))))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_color(t.foreground).child(p.title))
-        .child(h_flex().gap(6).items_center()
+        .child(h_flex().gap(6).items_center().min_w(0).overflow_hidden()
           .child(div().flex_none().text_size(11).text_color(t.dim).child(`${p.repo.split("/").pop()}#${p.number}`))
+          .when(!!p.focus, (e) => e.children(this.metaBits(p.focus, key, t)))
           .children(tags.map((g) => pill(g.text, g.color, t)))))
+      .when(!!p.focus, (e) => e.child(this.focusChips(p.focus, t)))
       .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18)));
+  }
+
+  // The second line's extra: where the PR merges (dim when it is the repo's usual base), and for a review asked of
+  // you, who wrote it, its size, its risk label and its age, so you can tell a ten-minute review from an hour's.
+  metaBits(f, key, t) {
+    const dim = (text, tip) => div().flex_none().text_size(11).text_color(t.dim).when(!!tip, (e) => e.tooltip(tip)).child(text);
+    const b = f.base;
+    const color = b.kind === "stack" ? (t.ansi4 ?? t.accent) : b.kind === "other" ? t.foreground : t.dim;
+    const bits = [h_flex().flex_none().gap(3).items_center().text_size(11).text_color(color).tooltip(b.tip)
+      .when(b.kind === "stack", (e) => e.child(svg("mods/workspace-chrome/branch.svg").size(10).text_color(color)))
+      .child(b.text)];
+    if (key !== "review") return bits;
+    const n = (x) => x.toLocaleString("en-US");
+    if (f.author) bits.push(dim(f.author));
+    bits.push(h_flex().flex_none().gap(3).text_size(11).tooltip("Lines added and removed")
+      .child(div().text_color(t.ansi2 ?? t.done).child(`+${n(f.size.add)}`)).child(div().text_color(t.ansi1 ?? t.blocked).child(`\u2212${n(f.size.del)}`)));
+    if (f.risk) bits.push(dim(f.risk, "The PR's risk label"));
+    if (f.age) bits.push(dim(`open ${f.age}`, "Time since the PR was opened"));
+    return bits;
+  }
+
+  // A row's right side: open review threads, then the reviewers. One chip for the threads, by whose turn it is:
+  // a person wrote last (yours to answer), only bots wrote last, or you did (waiting on them). None open: no chip.
+  focusChips(f, t) {
+    const th = f.threads;
+    const s = (n) => (n === 1 ? "" : "s");
+    const chip = (icon, n, color, tip, outline = false) => h_flex().flex_none().gap(3).items_center().px(6).h(18).rounded(9).text_size(10.5)
+      .text_color(color).tooltip(tip).when(outline, (e) => e.border(1).border_color(t.border)).when(!outline, (e) => e.bg(t.raised))
+      .when(color !== t.dim, (e) => e.font_semibold())
+      .child(svg(`mods/${MOD}/icons/${icon}.svg`).size(11).text_color(color)).child(String(n));
+    const also = th.bots ? `\n${th.bots} more from ${th.botsBy.join(", ") || "bots"}` : "";
+    const threads = th.people ? chip("comment", th.people, t.ansi1 ?? t.blocked, `${th.people} open thread${s(th.people)}, last word from ${th.by.join(", ") || "someone"}: your turn${also}`)
+      : th.bots ? chip("bot", th.bots, t.dim, `${th.bots} open thread${s(th.bots)}, last word from ${th.botsBy.join(", ") || "a bot"}`)
+      : th.mine ? chip("comment", th.mine, t.dim, `${th.mine} open thread${s(th.mine)}, last word yours: waiting on them`, true)
+      : null;
+    const people = f.reviewers;
+    const reviewers = !people.length
+      ? div().flex_none().px(7).h(20).flex().items_center().rounded(10).border(1).border_dashed().border_color(t.border).text_size(10.5).text_color(t.dim)
+        .tooltip("No reviewer yet").child("+ Reviewer")
+      : h_flex().flex_none().items_center()
+        .tooltip(people.map((r) => `${r.login}: ${VERDICT[r.state].word}${r.was ? ` (${VERDICT[r.was].word} before)` : ""}`).join("\n"))
+        .children(people.slice(0, 2).map((r, i) => this.reviewerAvatar(r, 18, t).when(i > 0, (e) => e.ml(-5))))
+        .when(people.length > 2, (e) => e.child(div().ml(3).text_size(10.5).text_color(t.dim).child(`+${people.length - 2}`)));
+    return h_flex().flex_none().w(FOCUS_W).gap(6).items_center().justify_end().when(!!threads, (e) => e.child(threads)).child(reviewers);
+  }
+
+  // An avatar with its verdict badge at the bottom right: a ✓ or ✕ on green or red, a ring while waiting, plain grey otherwise.
+  reviewerAvatar(r, size, t) {
+    const v = VERDICT[r.state];
+    return div().relative().flex_none().size(size)
+      .child(div().rounded_full().border(1).border_color(t.popover).child(this.avatar(r.login, size - 2, t)))
+      .child(div().absolute().right(-3).bottom(-3).size(11).rounded_full().flex().items_center().justify_center()
+        .text_size(7).text_color(t.popover)
+        .when(r.state === "PENDING", (e) => e.bg(t.popover).border(2).border_color(v.color(t)))
+        .when(r.state !== "PENDING", (e) => e.bg(v.color(t)).border(1).border_color(t.popover))
+        .child(v.glyph));
   }
 
   // Grouped by repo: a shaded repo header above each group's first row.

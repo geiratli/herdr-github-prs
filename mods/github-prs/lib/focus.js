@@ -1,0 +1,144 @@
+// Pure: what each row adds so you can see where to spend your time: the base branch, open review threads,
+// reviewers and their verdicts, and for a review you were asked for, its author, size, risk label and age.
+//
+// The four searches (helpers/prs.sh) stay light: they only gained each PR's `id`. These details come from one
+// more query by id (detailsQuery), because asking for them inside the searches cost 54 points per search
+// (216 per refresh, ~4,300 of the 5,000 an hour at a 3-minute refresh), while 18 PRs by id cost 10 (measured 2026-12-10).
+// No details (the query failed or hasn't answered yet) leaves every row exactly as before: `withFocus` adds nothing.
+
+// Ids per query. 18 cost 10 points, so 50 cost about 28; GitHub's limit is 100. Smaller asks also stay clear of
+// the ~10 s gateway timeout that turned one big search into HTTP 502 (see helpers/prs.sh).
+export const DETAIL_CHUNK = 50;
+
+export const chunks = (list, n = DETAIL_CHUNK) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
+
+// One query for up to DETAIL_CHUNK PR ids. `viewer` says who "you" are, for whose turn a thread is.
+// Ids are GitHub node ids (letters, digits, _ and -), so JSON quoting is enough to put them in the query.
+export const detailsQuery = (ids) => `{ viewer { login } nodes(ids: ${JSON.stringify(ids)}) { ... on PullRequest { id baseRefName createdAt additions deletions author { login }
+  labels(first: 10) { nodes { name } }
+  reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } ... on Mannequin { login } } } }
+  latestReviews(first: 20) { nodes { author { __typename login } state } }
+  reviewThreads(first: 50) { nodes { isResolved comments(last: 1) { nodes { author { __typename login } } } } } } } }`;
+
+// The replies of one refresh's detail queries → { me, byId }. Empty or failed parts are skipped.
+export const parseDetails = (replies) => {
+  const byId = {};
+  let me = null;
+  for (const r of replies) {
+    me ??= r?.data?.viewer?.login ?? null;
+    for (const n of r?.data?.nodes ?? []) if (n?.id) byId[n.id] = n;
+  }
+  return { me, byId };
+};
+
+// A verdict per reviewer, drawn as a badge on the avatar. DISMISSED is an approval or change request someone took back.
+const VERDICTS = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
+const RANK = { CHANGES_REQUESTED: 0, APPROVED: 1, PENDING: 2, COMMENTED: 3, DISMISSED: 4 }; // the most telling avatars first
+
+// People asked to review and people who reviewed, one entry each. A pending request wins, because it is the current ask:
+// the earlier verdict stays as `was`. Bots (they show as open threads instead), the PR's author, a draft review of
+// your own (state PENDING) and empty nodes are left out. A team is named "org/slug", as `gh pr edit --add-reviewer` takes it.
+export const reviewersOf = (d) => {
+  const out = new Map();
+  for (const r of d?.latestReviews?.nodes ?? []) {
+    const a = r?.author;
+    if (!a?.login || a.__typename === "Bot" || a.login === d.author?.login || !VERDICTS.has(r.state)) continue;
+    out.set(a.login, { login: a.login, team: false, state: r.state });
+  }
+  for (const q of d?.reviewRequests?.nodes ?? []) {
+    const r = q?.requestedReviewer;
+    const team = r?.__typename === "Team";
+    const login = team ? (r.organization?.login && r.slug ? `${r.organization.login}/${r.slug}` : null) : r?.login;
+    if (!login || r.__typename === "Bot") continue;
+    const before = out.get(login)?.state;
+    out.set(login, { login, team, state: "PENDING", ...(before ? { was: before } : {}) });
+  }
+  return [...out.values()].sort((a, b) => RANK[a.state] - RANK[b.state] || a.login.localeCompare(b.login));
+};
+
+// Open review threads by who wrote last. `people` and `bots` wait on you; `mine` (your last word) waits on them.
+// Top-level comments are left out: they can't be resolved, and nearly all of them are bot reports.
+export const threadsOf = (d, me) => {
+  const t = { people: 0, bots: 0, mine: 0, by: [], botsBy: [] };
+  const add = (list, login) => { if (login && !list.includes(login)) list.push(login); };
+  for (const th of d?.reviewThreads?.nodes ?? []) {
+    if (!th || th.isResolved) continue;
+    const a = th.comments?.nodes?.at(-1)?.author;
+    if (me && a?.login === me) t.mine++;
+    else if (a?.__typename === "Bot") { t.bots++; add(t.botsBy, a.login); }
+    else { t.people++; add(t.by, a?.login); } // a deleted account has no author: still a person
+  }
+  return t;
+};
+
+// Weekly release branches named "release-branch-YYYY-MM-DD" read as "release MM-DD"; any other name is kept as is.
+export const shortBranch = (name) => {
+  const m = /^release-branch-\d{4}-(\d\d)-(\d\d)$/.exec(name ?? "");
+  return m ? `release ${m[1]}-${m[2]}` : name ?? "";
+};
+
+// A label like "risk: 2 behaviour" or "risk:low" reads as "risk 2" or "risk low". No such label: null.
+export const riskOf = (labels) => {
+  for (const l of labels ?? []) {
+    const m = /^risk\b\s*:?\s*(\S+)/i.exec(l?.name ?? "");
+    if (m) return `risk ${m[1]}`;
+  }
+  return null;
+};
+
+// How long ago, in the largest whole unit: "40 min", "5 h", "3 d".
+export const ago = (iso, now = Date.now()) => {
+  const min = Math.max(0, Math.floor((now - Date.parse(iso)) / 60000));
+  return min < 60 ? `${min} min` : min < 24 * 60 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / (24 * 60))} d`;
+};
+
+// The most common base per repo, among the PRs that have details. That base is drawn dim; any other stands out.
+const usualBases = (prs) => {
+  const count = new Map();
+  for (const p of prs) {
+    const per = count.get(p.repo) ?? new Map();
+    per.set(p.base, (per.get(p.base) ?? 0) + 1);
+    count.set(p.repo, per);
+  }
+  return new Map([...count].map(([repo, per]) => [repo, [...per].sort((a, b) => b[1] - a[1])[0][0]]));
+};
+
+// Where a PR merges. A base that is the branch of another listed PR by the same author is a stack: it merges after
+// that PR. The same author, because a release PR (a bot's, from the release branch into main) also has the release
+// branch as its head, and every PR into that branch would read as stacked on it. Forks never count as the PR below:
+// a fork's branch name says nothing about this repo's branches. `heads`: "repo\tbranch" → { number, author }.
+export const baseOf = (p, heads, usual) => {
+  const below = heads.get(`${p.repo}\t${p.base}`);
+  const under = below && below.number !== p.number && below.author && below.author === p.author ? below.number : null;
+  if (under) return { kind: "stack", text: `on #${under}`, tip: `Stacked on #${under} (${p.base}): it merges after #${under}` };
+  return { kind: p.base === usual.get(p.repo) ? "usual" : "other", text: `→ ${shortBranch(p.base)}`, tip: `Merges into ${p.base}` };
+};
+
+// gh's reply as JSON, or null. `gh api graphql` exits 1 when GitHub adds `errors` (say, one PR it can't resolve),
+// yet stdout still has the data for the rest, so the data counts, whatever the exit code.
+export const replyOf = (r) => {
+  try { const j = JSON.parse(r?.stdout ?? ""); return j?.data ? j : null; } catch { return null; }
+};
+
+// The card's lists with `focus` added to each PR that has details. With none, `data` comes back unchanged.
+export const withFocus = (data, details, now = Date.now()) => {
+  if (!data || !details?.byId) return data;
+  const all = [...data.review, ...data.mine, ...data.other];
+  const known = all.filter((p) => details.byId[p.id]).map((p) => ({ ...p, base: details.byId[p.id].baseRefName }));
+  const heads = new Map(all.filter((p) => !p.cross && details.byId[p.id]).map((p) => [`${p.repo}\t${p.headRef}`, { number: p.number, author: details.byId[p.id].author?.login }]));
+  const usual = usualBases(known);
+  const add = (p) => {
+    const d = details.byId[p.id];
+    if (!d) return p;
+    return { ...p, focus: {
+      base: baseOf({ ...p, base: d.baseRefName, author: d.author?.login }, heads, usual),
+      threads: threadsOf(d, details.me),
+      reviewers: reviewersOf(d),
+      author: d.author?.login ?? null,
+      size: { add: d.additions ?? 0, del: d.deletions ?? 0 },
+      risk: riskOf(d.labels?.nodes),
+      age: d.createdAt ? ago(d.createdAt, now) : null,
+    } };
+  };
+  return { ...data, review: data.review.map(add), mine: data.mine.map(add), other: data.other.map(add) };
+};

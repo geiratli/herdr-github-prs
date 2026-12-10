@@ -1,5 +1,6 @@
 // Pure: gh's GraphQL reply → what the bar and card show.
 const flat = (n) => ({
+  id: n.id, // node id: lib/focus.js asks for the row's details by it
   repo: n.repository.nameWithOwner,
   number: n.number,
   title: n.title,

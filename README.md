@@ -8,6 +8,8 @@ in a git worktree made for its branch.
 
 - **Chip:** `review` (asked of you), `mine` (your open PRs), `to fix` (changes requested or CI failing),
   `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
+- **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
+  it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
   the checkout, Herdr switches to it instead of starting another.
 - **Worktrees:** a PR without a local checkout gets one under `~/.herdr/worktrees/<repo>/<branch>` (forks use
@@ -88,6 +90,23 @@ Quick filters: click a section's count to show only that section, **N to fix** t
 **N ready** to show only your approved, ready-to-merge PRs. They work together with the search. Click the pill again
 to show all. Esc empties the search, then the quick filter, then closes the card.
 
+## What a row tells you
+
+- **Base:** `→ <branch>` after the number. The base most of your listed PRs in that repo use is dim; any other stands out.
+  A weekly `release-branch-YYYY-MM-DD` reads as `release MM-DD`. A base that is another listed PR's branch reads
+  `on #<n>`: the PR is stacked on #n and merges after it.
+- **Open threads** (the chip at the right): review threads not yet resolved, by who wrote last. Red with a speech
+  bubble: a person did, so it is your turn. Grey with a robot: only bots did. Outlined: you did, so you wait on them.
+  Top-level comments don't count: they can't be resolved, and nearly all are bot reports.
+- **Reviewers:** up to two avatars, then `+N`. The badge is the verdict: ✓ on green approved, ✕ on red changes asked,
+  a ring still waiting, grey commented or dismissed. Hover for every name. A dashed `+ Reviewer` means no one yet.
+  Bots never get an avatar: their threads show in the chip instead.
+- **A review asked of you** also shows its author, its size (`+1,102 −18`), a `risk …` label if it has one, and how
+  long it has been open.
+
+These come from one query by PR id after the list loads. If it fails, the rows look as they did before and the
+footer says why.
+
 ## Settings (⚙ in the card)
 
 - **GitHub account:** follow gh's active account (default) or pick a login. Nothing is switched globally.
@@ -101,12 +120,15 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 
 Community mod managers flag mods that run programs, so, plainly:
 
-- It runs `gh`, `git` and `sh` helper scripts (`helpers/`), and `curl` once per login for the avatar.
+- It runs `gh`, `git` and `sh` helper scripts (`helpers/`), and `curl` once per login for the avatar (yours, and
+  each reviewer's).
 - **Updates:** at start and every 6 hours it asks GitHub for this repo's latest release (`gh api`). If it's newer,
   the card shows **Update to vX**. Nothing changes until you click it: then `helpers/update.sh` downloads that
   release with `curl`, runs `herdr-app check` on it, and copies it over `mods/github-prs/` (your edits there are
   overwritten). Herdr reloads the mod.
-- Per refresh it makes one GraphQL call to GitHub (four searches) through your own `gh` login, plus
+- Per refresh it makes one GraphQL call to GitHub (four searches) through your own `gh` login, then one more for
+  the listed PRs' reviewers, threads and bases by id (up to 50 PRs a call; 18 PRs cost 10 of GitHub's 5,000 points
+  an hour), plus
   `gh auth status`, and one `gh pr view` per worktree it created whose PR is no longer listed.
 - **Tokens:** the mod never reads, stores, logs or shows a token. With a chosen account, `helpers/gh.sh` puts
   `GH_TOKEN="$(gh auth token --user <login>)"` in the environment of that one `gh` process only. It never runs
@@ -126,7 +148,7 @@ Local machine only (not remote spaces), `.git` scan depth 3, at most 100 PRs per
 
 ## Development
 
-`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`). `herdr-app check mods/github-prs`
+`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
 ## Licence

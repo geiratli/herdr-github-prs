@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Where each PR merges:** the row shows its base (`→ release 12-11`), dim when it is the repo's usual one, and
+  `on #41` when it is stacked on another listed PR.
+- **Open review threads:** a chip at the right of the row counts unresolved threads by who wrote last: a person
+  (your turn, red), only bots (grey), or you (outlined, waiting on them).
+- **Reviewers at a glance:** avatars with a verdict badge (✓ approved, ✕ changes asked, a ring while waiting), `+N`
+  past two, and a dashed `+ Reviewer` when there is none.
+- **Reviews asked of you** show the author, the size, a `risk` label and the age, to tell a quick review from a long one.
+- The details come from one extra GraphQL query by PR id (10 points for 18 PRs), so the four searches stay as fast as
+  before. With no details, the card looks as it did.
+
 - **Worktree cleanup UX:** keyboard navigation (`↑`/`↓` and `Enter`) now reaches rows under **Worktrees to clean up**,
   and opening the remove-worktree dialog closes the PR card first so the card doesn't cover it. Enter removes only a
   selected row you can see: on a card opened by hover, the first Enter just shows the selection.
