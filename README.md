@@ -82,9 +82,9 @@ Type to search: the card takes the keyboard when it opens, by hover too, so you 
 list to the PRs whose title, repo, number or branch match, and selects the first. Every word must match, in any order.
 A key or a click keeps a card opened by hover open until Esc or a click outside.
 
-Quick filters: click a section's count to show only that section, or **N to fix** to show only your PRs to fix. They
-work together with the search. Click the pill again to show all. Esc empties the search, then the quick filter, then
-closes the card.
+Quick filters: click a section's count to show only that section, **N to fix** to show only your PRs to fix, or
+**N ready** to show only your approved, ready-to-merge PRs. They work together with the search. Click the pill again
+to show all. Esc empties the search, then the quick filter, then closes the card.
 
 ## Settings (⚙ in the card)
 

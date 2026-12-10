@@ -23,21 +23,25 @@ const byRecent = (a, b) => b.updated.localeCompare(a.updated);
 const byRepo = (a, b) => a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()) || byRecent(a, b);
 export const arrange = (list, sort) => [...list].sort(sort === "repo" ? byRepo : byRecent);
 
+export const isReady = (p) => !p.draft && p.decision === "APPROVED" && (p.ci === "SUCCESS" || p.ci == null);
+
 export function summarize(reply, filter, sort = "attention") {
   const nodes = (k) => (reply?.data?.[k]?.nodes ?? []).filter((n) => n && n.number).map(flat).filter((p) => allowed(p.repo, filter));
   // Drafts you're asked to review aren't ready for you yet.
   const review = arrange(nodes("review").filter((p) => !p.draft), sort);
-  // All my own PRs, the ones needing action first (sort is stable: recency kept within each).
+  // All my own PRs: needing action first, then ready to merge, then the rest (sort is stable: recency kept within each).
+  const rank = (p) => (p.reasons.length ? 2 : p.ready ? 1 : 0);
   const mine = arrange(nodes("mine"), sort)
     .map((p) => ({
       ...p,
       reasons: [p.decision === "CHANGES_REQUESTED" && "changes requested", (p.ci === "FAILURE" || p.ci === "ERROR") && "CI failing"].filter(Boolean),
+      ready: isReady(p),
     }))
-    .sort((a, b) => (sort === "attention" ? Number(b.reasons.length > 0) - Number(a.reasons.length > 0) : 0));
+    .sort((a, b) => (sort === "attention" ? rank(b) - rank(a) : 0));
   // Assigned / mentioned / commented / reviewed: one entry per PR, however it matched.
   const seen = new Set();
   const other = arrange([...nodes("involved"), ...nodes("reviewed")].filter((p) => !seen.has(p.url) && seen.add(p.url)), sort);
-  return { review, mine, other, fix: mine.filter((p) => p.reasons.length).length };
+  return { review, mine, other, fix: mine.filter((p) => p.reasons.length).length, ready: mine.filter((p) => p.ready).length };
 }
 
 // Is release tag "v1.2.3" newer than this version? Anything that isn't plain x.y.z is never newer.

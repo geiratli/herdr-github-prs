@@ -2,15 +2,30 @@
 // presses, because a text field would take ← and →, which open a PR's action menu.
 import { fuzzy } from "./repo.js";
 
+export const cleanKey = (w) => `clean:${w.path}`;
+
+// Navigable rows in the order the card shows them: cleanup rows first (when not narrowed), then review, mine, other.
+export const navigable = (data, finished, narrowed) => [
+  ...(!narrowed ? (finished ?? []).map((w) => ({ kind: "clean", key: cleanKey(w), item: w })) : []),
+  ...(data ? [...data.review, ...data.mine, ...data.other].map((p) => ({ kind: "pr", key: p.url, item: p })) : []),
+];
+
 // What a query is matched against. Every typed word must appear, in any order, case ignored (fuzzy).
 const words = (p) => `${p.title} ${p.repo} #${p.number} ${p.headRef ?? ""}`;
 
-// The card's lists cut down to the PRs that match; `fix` is counted again, so the "to fix" pill matches the rows.
-// `only` is a quick filter from a section's pill: "review", "mine", "other" (that section), "fix" (my PRs to fix).
+// The card's lists cut down to the PRs that match; `fix` and `ready` are counted again, so the pills match the rows.
+// `only` is a quick filter from a section's pill: "review", "mine", "other" (that section), "fix" (my PRs to fix), "ready" (my ready PRs).
 export const narrow = (data, query, only = null) => {
-  const keep = (name, list) => (!only || only === name || (only === "fix" && name === "mine") ? fuzzy(list, query, words) : []);
-  const mine = keep("mine", data.mine).filter((p) => only !== "fix" || p.reasons?.length);
-  return { ...data, review: keep("review", data.review), mine, other: keep("other", data.other), fix: mine.filter((p) => p.reasons?.length).length };
+  const keep = (name, list) => (!only || only === name || ((only === "fix" || only === "ready") && name === "mine") ? fuzzy(list, query, words) : []);
+  const mine = keep("mine", data.mine).filter((p) => (only !== "fix" || p.reasons?.length) && (only !== "ready" || p.ready));
+  return {
+    ...data,
+    review: keep("review", data.review),
+    mine,
+    other: keep("other", data.other),
+    fix: mine.filter((p) => p.reasons?.length).length,
+    ready: mine.filter((p) => p.ready).length,
+  };
 };
 
 // The query after one key press, or null when the key isn't typing (an arrow, Enter, Esc, a cmd or ctrl chord).

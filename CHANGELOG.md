@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Worktree cleanup UX:** keyboard navigation (`↑`/`↓` and `Enter`) now reaches rows under **Worktrees to clean up**,
+  and opening the remove-worktree dialog closes the PR card first so the card doesn't cover it.
+- **Ready-to-merge & approved indicators:** PRs under **My PRs** show a green **ready to merge** pill when approved,
+  non-draft, and CI is passing (or absent), or **approved** otherwise, plus a clickable **N ready** quick-filter pill
+  in the **My PRs** header.
 - **Type to search** the card: it takes the keyboard when it opens, so typing narrows the PRs by title, repo, number
   or branch, in a box at the top. ↑/↓ and Enter work on the matches.
 - **Quick filters:** a section's count shows only that section, and **N to fix** only your PRs to fix. Esc empties the
