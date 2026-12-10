@@ -13,7 +13,7 @@ import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, pre
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, typed } from "./lib/search.js";
-import { chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveTask, withFocus } from "./lib/focus.js";
+import { chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveAgent, resolveTask, withFocus } from "./lib/focus.js";
 import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
@@ -269,8 +269,9 @@ export default class GithubPrs extends View {
   // the browser, so two Enters never push to a branch. "r" or "u" reaches it at once.
   menuRows(pr, agents, t, open, browser, fix) {
     const kind = fixOf(pr);
+    const resolver = kind === "resolve" ? resolveAgent(agents) : null;
     const fixRow = kind === "update" ? { id: "gp-update", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: "Update branch", hint: "u", run: () => fix("update") }
-      : kind === "resolve" && agents[0] ? { id: "gp-resolve", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: `Resolve conflicts with ${agents[0].name}`, hint: "r", run: () => fix("resolve") }
+      : resolver ? { id: "gp-resolve", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: `Resolve conflicts with ${resolver.name}`, hint: "r", run: () => fix("resolve") }
       : null;
     return [
       { id: "gp-browser", icon: svg(`mods/${MOD}/icons/github.svg`).size(14), name: "Open in browser", hint: "b", run: browser },
@@ -829,16 +830,16 @@ export default class GithubPrs extends View {
       .child(busy ? (g.fix === "resolve" ? "Starting…" : "Updating…") : g.text);
   }
 
-  // "resolve": the PR's checkout, found or made as for "Terminal in checkout", with the row menu's first agent and its
-  // first message (resolveTask). "update": GitHub's "Update branch" (update, below).
+  // "resolve": the PR's checkout, found or made as for "Terminal in checkout", with resolveAgent (Claude Code on Sonnet)
+  // and its first message (resolveTask). "update": GitHub's "Update branch" (update, below).
   runFix(p, kind, cx) {
     if (kind === "update") return this.update(p, cx);
-    const agent = this.agents.find((a) => a.installed);
+    const agent = resolveAgent(this.agents);
     if (!agent) return notify({ title: "GitHub PRs", body: "No coding agent found to resolve the conflicts.", level: "error", timeout: 20000 });
     if (this.fixing.has(p.url)) return; // a second press while the checkout opens would start a second agent
     if (this.kbd) this.closeKeyboard(cx);
     this.fixing.add(p.url);
-    openPr(p, { name: agent.name, run: agent.run, key: agent.key }, resolveTask(p)).finally(() => { this.fixing.delete(p.url); cx.notify(); });
+    openPr(p, agent, resolveTask(p)).finally(() => { this.fixing.delete(p.url); cx.notify(); });
   }
 
   // GitHub's "Update branch" for one PR. Its button reads "Updating…" until GitHub answers; a toast gives the result, in

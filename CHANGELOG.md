@@ -4,8 +4,8 @@
 
 - **Open the PR from its icon:** click a row's open or draft icon to open the PR on GitHub.
 - **Resolve conflicts:** on your PRs with conflicts, drafts too, the next step reads `Resolve conflicts` and comes
-  first. Click it, or `r` in the row's menu, to open the checkout with your first coding agent. Its task: merge the
-  base in, resolve, test, commit and push without asking, never rebase. It stops on uncommitted changes, and an
+  first. Click it, or `r` in the row's menu, to open the checkout with Claude Code on Sonnet (else your first coding
+  agent). Its task: merge the base in, resolve, test, commit and push without asking, never rebase. It stops on uncommitted changes, and an
   agent already in the checkout is shown instead of a second one. GitHub Actions do not run on a PR with conflicts,
   so it comes before `Fix CI`.
 - **Update branch:** an approved PR behind its base shows the green step `Update branch` in place of `Merge`. Any

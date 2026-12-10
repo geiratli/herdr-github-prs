@@ -168,6 +168,16 @@ export const fixOf = (p) => {
   return m.canUpdate ? "update" : null;
 };
 
+// The agent that "resolve" starts: Claude Code on Sonnet when it is installed, else the first installed agent as it is.
+// Sonnet, not Claude Code's default model: merging a base in is routine work (his call, 2026-12-10). → { name, run, key } or null.
+export const RESOLVE_MODEL = "sonnet";
+export const resolveAgent = (agents) => {
+  const claude = agents.find((a) => a.installed && a.key === "claude");
+  if (claude) return { name: `${claude.name} (Sonnet)`, run: [...claude.run, "--model", RESOLVE_MODEL], key: claude.key };
+  const first = agents.find((a) => a.installed);
+  return first ? { name: first.name, run: first.run, key: first.key } : null;
+};
+
 // The first message of the agent that "resolve" starts. One line, as Herdr types it in as the agent's first message.
 // It pushes without asking: the press is the go-ahead. A merge, never a rebase: a rebase needs a force-push, which
 // breaks any PR stacked on this one.

@@ -106,9 +106,9 @@ to show all. Esc empties the search, then the quick filter, then closes the card
   GitHub merges the base into the branch (its own **Update branch** button). It shows on anyone's PR you can push to,
   never on one with conflicts.
 - **Conflicts with its base:** on your own PRs, drafts included, the next step reads `Resolve conflicts` and comes
-  first. Click it, and the PR's checkout opens with your first coding agent and this task: merge the base in, resolve
-  each conflict so both sides' changes stay, run the tests, then commit and push without asking. Never a rebase or a
-  force-push. It stops first if the checkout has uncommitted changes. If an agent already works in that checkout, the
+  first. Click it, and the PR's checkout opens with Claude Code on Sonnet (without Claude Code, your first coding
+  agent) and this task: merge the base in, resolve each conflict so both sides' changes stay, run the tests, then
+  commit and push without asking. Never a rebase or a force-push. It stops first if the checkout has uncommitted changes. If an agent already works in that checkout, the
   card shows it and starts no second one. Someone else's PR never gets this button.
 - **Open threads** (the chip at the right): review threads not yet resolved, by who wrote last. Red with a speech
   bubble: a person did, so it is your turn. Grey with a robot: only bots did. Outlined: you did, so you wait on them.
