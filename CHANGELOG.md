@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Where each PR merges:** the row shows its base (`→ release 12-11`), dim when it is the repo's usual one, and
+  `on #41` when it is stacked on another listed PR.
+- **Open review threads:** a chip at the right of the row counts unresolved threads by who wrote last: a person
+  (your turn, red), only bots (grey), or you (outlined, waiting on them).
+- **Reviewers at a glance:** avatars with a verdict badge (✓ approved, ✕ changes asked, a ring while waiting), `+N`
+  past two, and a dashed `+ Reviewer` when there is none.
+- **Reviews asked of you** show the author, the size, a `risk` label and the age, to tell a quick review from a long one.
+- **Whose turn:** My PRs is grouped into Your move, Waiting on others and Drafts (folded), and each row ends with
+  its next step: `Address changes`, `Fix CI`, `Answer bob`, `Merge`, `Add a reviewer`, `Waiting on carol`.
+- The chip counts **your move** in place of `mine` and `to fix`.
+- **N to answer:** a quick filter for your PRs where a person wrote last on an open thread.
+- **Change the reviewers:** click a row's avatars (or Shift+Enter) for their own panel. Ask again (↻), take a request
+  back (×), or add someone (type a login or `org/slug`, with suggestions). Each change waits 5 s with an Undo before
+  it goes to GitHub, and a refusal puts the row back and says why. This is the mod's first write to GitHub (see
+  "What this mod does").
+- **Open the comment:** click the threads chip to open, on GitHub, the comment that waits for your answer.
+- **Search by people:** the search also matches the author, the reviewers, and who wrote last on an open thread.
+- The details come from one extra GraphQL query by PR id (10 points for 18 PRs), so the four searches stay as fast as
+  before. With no details, the card looks as it did.
+
 - **Worktree cleanup UX:** keyboard navigation (`↑`/`↓` and `Enter`) now reaches rows under **Worktrees to clean up**,
   and opening the remove-worktree dialog closes the PR card first so the card doesn't cover it. Enter removes only a
   selected row you can see: on a card opened by hover, the first Enter just shows the selection.

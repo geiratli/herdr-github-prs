@@ -1,7 +1,8 @@
 #!/bin/sh
 # Usage: prs.sh [login]   ("" or none = the active gh account)
 # Prints one GraphQL JSON reply: every open PR involving that account (review requested, mine,
-# involved: assigned/mentioned/commented, reviewed), with review decision and CI rollup.
+# involved: assigned/mentioned/commented, reviewed), with review decision and CI rollup. The `id` lets the card
+# ask for each PR's reviewers and threads in one cheap query by id (lib/focus.js), not in these searches.
 # Goes through gh.sh, so the token stays in the child's environment. Exit codes as gh.sh.
 #
 # The four searches go as four requests at once: GitHub runs a query's searches one after another,
@@ -9,7 +10,7 @@
 # Each request is retried once.
 login=${1:-}
 here=$(dirname "$0")
-F='nodes { ... on PullRequest { number title url updatedAt isDraft headRefName isCrossRepository reviewDecision repository { nameWithOwner }
+F='nodes { ... on PullRequest { id number title url updatedAt isDraft headRefName isCrossRepository reviewDecision repository { nameWithOwner }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }'
 dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$dir"' EXIT

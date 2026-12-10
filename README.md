@@ -6,10 +6,14 @@ in a git worktree made for its branch.
 
 ![The PR chip, hover card and click menu](preview.png)
 
-- **Chip:** `review` (asked of you), `mine` (your open PRs), `to fix` (changes requested or CI failing),
-  `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
+- **Chip:** `review` (asked of you), `your move` (your PRs that wait on you; before the reviewers load: `mine`
+  and `to fix`), `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
+- **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
+  it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
   the checkout, Herdr switches to it instead of starting another.
+- **Reviewers:** click a row's avatars (or Shift+Enter on a selected row) for their own panel: ask for a review, ask
+  again or take a request back (below).
 - **Worktrees:** a PR without a local checkout gets one under `~/.herdr/worktrees/<repo>/<branch>` (forks use
   `pr-<n>`) and its own Herdr space. Finished PRs are offered for cleanup.
 - **Accounts:** read PRs as any logged-in `gh` account, with per-account git folders and org/repo filters.
@@ -77,21 +81,63 @@ Bind a key in `~/.config/herdr-app/keys.json` (the key is yours to pick; `cmd-sh
 
 The key opens the card with the first row selected: a worktree to clean up when there is one, else the first PR.
 ↑/↓ move. Enter on a PR opens its actions (↑/↓ and Enter again, or the letter or number shown), and Enter on a
-worktree removes it. Esc goes back, then closes.
+worktree removes it. Shift+Enter on a PR opens its reviewers. Esc goes back, then closes.
 
 Type to search: the card takes the keyboard when it opens, by hover too, so you can type at once. Typing narrows the
 list to the PRs whose title, repo, number or branch match, and selects the first. Every word must match, in any order.
+People match too, once the reviewers load: who opened the PR, who reviews it, and who wrote last on an open thread.
 A key or a click keeps a card opened by hover open until Esc or a click outside. A card opened by hover shows no
 selection, so there the first Enter on a worktree row only shows it, and the second removes.
 
-Quick filters: click a section's count to show only that section, **N to fix** to show only your PRs to fix, or
-**N ready** to show only your approved, ready-to-merge PRs. They work together with the search. Click the pill again
+Quick filters: click a section's count to show only that section, **N to answer** to show only your PRs where a
+person wrote last on an open thread, **N to fix** to show only your PRs to fix, or **N ready** to show only your
+approved, ready-to-merge PRs. They work together with the search. Click the pill again
 to show all. Esc empties the search, then the quick filter, then closes the card.
+
+## What a row tells you
+
+- **Base:** `→ <branch>` after the number. The base most of your listed PRs in that repo use is dim; any other stands out.
+  A weekly `release-branch-YYYY-MM-DD` reads as `release MM-DD`. A base that is another listed PR's branch reads
+  `on #<n>`: the PR is stacked on #n and merges after it.
+- **Open threads** (the chip at the right): review threads not yet resolved, by who wrote last. Red with a speech
+  bubble: a person did, so it is your turn. Grey with a robot: only bots did. Outlined: you did, so you wait on them.
+  Top-level comments don't count: they can't be resolved, and nearly all are bot reports. Click the chip to open
+  the comment that waits on GitHub: a person's first, then a bot's, then your own.
+- **Reviewers:** up to two avatars, then `+N`. The badge is the verdict: ✓ on green approved, ✕ on red changes asked,
+  a ring still waiting, grey commented or dismissed. Hover for every name, click to change them. A dashed
+  `+ Reviewer` means no one yet.
+  Bots never get an avatar: their threads show in the chip instead.
+- **Whose turn:** with the default sort, My PRs comes in three groups. **Your move**, in this order: changes asked,
+  CI failing, a person to answer, ready to merge, no reviewer to wait on, bot threads. **Waiting on others**: a
+  reviewer, or CI on an approved PR. **Drafts**, folded: click the heading to open them. A search or a quick filter
+  always shows drafts. Each row ends with its next step (`Answer bob`, `Merge`, `Waiting on carol`) where the status
+  pills were.
+- **A review asked of you** also shows its author, its size (`+1,102 −18`), a `risk …` label if it has one, and how
+  long it has been open.
+
+### Change the reviewers
+
+Click a row's avatars or its dashed `+ Reviewer`, or press Shift+Enter on a selected row. The reviewers open in their
+own panel beside the card, where the click menu opens (top bar: left of the card; bottom bar: right of it). The click
+menu itself keeps only browser, terminal and agents.
+
+- **↻ Ask again** someone whose review is in (approved, changes asked, commented): GitHub asks them to look again.
+- **× Remove** a request still open. A review already given stays: GitHub can't take it back.
+- **Add reviewer…** opens a field. Type a login, or a team as `org/slug`. Suggestions come first from people who
+  review in that repo, then from everyone who can be asked there. ↑↓ pick one, Enter asks, Esc closes the field.
+- Each change waits **5 seconds** with an **Undo** before it goes to GitHub, since GitHub emails the reviewer at once.
+  The row and the chip show it straight away. If GitHub refuses (say, the login can't review there), the row goes
+  back and a notice says why.
+- Keys: ↑↓ to a reviewer, Enter asks again (or undoes), Backspace removes, Esc or the arrow toward the card goes back.
+  In the field every key types.
+
+These come from one query by PR id after the list loads. If it fails, the rows look as they did before and the
+footer says why.
 
 ## Settings (⚙ in the card)
 
 - **GitHub account:** follow gh's active account (default) or pick a login. Nothing is switched globally.
-- **Sort:** needs attention first (default), recent activity, or grouped by repo.
+- **Sort:** needs attention first, grouped by whose turn (default), recent activity, or grouped by repo.
 - **Refresh:** 1, 3 (default), 5, 10 or 30 minutes.
 - **Filter:** only show, or never show, listed orgs or repos (`acme, acme/widgets`).
 - **Git folders:** where your repos live, per account, searched three levels deep. Folders of open spaces are
@@ -101,32 +147,44 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 
 Community mod managers flag mods that run programs, so, plainly:
 
-- It runs `gh`, `git` and `sh` helper scripts (`helpers/`), and `curl` once per login for the avatar.
+- It runs `gh`, `git` and `sh` helper scripts (`helpers/`), and `curl` once per login for the avatar (yours, and
+  each reviewer's).
 - **Updates:** at start and every 6 hours it asks GitHub for this repo's latest release (`gh api`). If it's newer,
   the card shows **Update to vX**. Nothing changes until you click it: then `helpers/update.sh` downloads that
   release with `curl`, runs `herdr-app check` on it, and copies it over `mods/github-prs/` (your edits there are
   overwritten). Herdr reloads the mod.
-- Per refresh it makes one GraphQL call to GitHub (four searches) through your own `gh` login, plus
-  `gh auth status`, and one `gh pr view` per worktree it created whose PR is no longer listed.
+- Per refresh it makes one GraphQL call to GitHub (four searches) through your own `gh` login, then one more for
+  the listed PRs' reviewers, threads and bases by id (up to 50 PRs a call; 18 PRs cost 10 of GitHub's 5,000 points
+  an hour), plus
+  `gh auth status`, and one `gh pr view` per worktree it created whose PR is no longer listed. The first time the
+  add-reviewer field opens for a repo, one more call lists who can review there.
 - **Tokens:** the mod never reads, stores, logs or shows a token. With a chosen account, `helpers/gh.sh` puts
   `GH_TOKEN="$(gh auth token --user <login>)"` in the environment of that one `gh` process only. It never runs
   `gh auth switch`.
+- **Writes to GitHub:** only when you change a PR's reviewers in the click menu, and only after its 5-second Undo:
+  `gh api -X POST` (ask, ask again) or `-X DELETE` (take back) on `repos/<repo>/pulls/<n>/requested_reviewers`,
+  through your own `gh` login. Nothing else in the mod writes to GitHub.
 - **Writes:** git worktrees under `~/.herdr/worktrees`, Herdr spaces and tabs, and avatar images under
   `~/.config/herdr-app/data/github-prs/avatars/`. It force-removes a worktree only when a checkout it started
   seconds earlier fails. Cleanup of finished PRs never uses `--force`.
-- **State:** preferences in Herdr shared state: `github-prs.prefs`, `.request`, `.worktrees`, `.active`, `.menu-beat`.
+- **State:** preferences in Herdr shared state: `github-prs.prefs`, `.request`, `.worktrees`, `.active`, `.menu-beat`,
+  and `.menu-reviewers` (the reviewers of the PR whose reviewer popup is open).
 - Herdr does not review mods. Read the code before installing; it is a few hundred lines.
 
 ## Known limits
 
 Local machine only (not remote spaces), `.git` scan depth 3, at most 100 PRs per group, macOS first, github.com only.
 
+**Reviewer changes are tested against a stand-in GitHub only.** The calls match GitHub's documented "request
+reviewers" API, but asking, asking again and taking back have not been run on a real PR with real reviewers. A team
+can be asked and taken back, not asked again. Suggestions list at most 100 people per repo; a full login still works.
+
 **Fork PRs are untested.** The code names their local branch `pr-<number>` and checks them out with
 `gh pr checkout -b`, but this has never been run against a real fork PR. Reports welcome.
 
 ## Development
 
-`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`). `herdr-app check mods/github-prs`
+`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
 ## Licence
