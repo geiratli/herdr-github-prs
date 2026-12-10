@@ -7,13 +7,14 @@
 // And the repo → branch picker (GitHub Desktop style): opened as a dialog, `props().picker` is set (lib/picker.js).
 import { View, div, svg, image } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
-import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes } from "herdr";
+import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes, notify } from "herdr";
 import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots } from "./lib/actions.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, typed } from "./lib/search.js";
 import { chunks, detailsQuery, parseDetails, replyOf, withFocus } from "./lib/focus.js";
+import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
@@ -50,6 +51,14 @@ const VERDICT = {
   DISMISSED: { word: "dismissed", glyph: "", color: (t) => t.muted },
 };
 const FOCUS_W = 104; // px for the threads and reviewers chips at a row's right, so they line up from row to row
+const KEY_REVIEWERS = `${MOD}.menu-reviewers`; // the bar → the click menu: that PR's reviewers, with the changes waiting
+const REV_HEAD = 26, REV_ROW = 31; // px: the menu's "Reviewers" heading; a reviewer row (as tall as the other menu rows)
+const reviewersH = (n) => REV_HEAD + (n + 1) * REV_ROW; // the heading, n rows (more scroll), the add row
+const FAILED = { add: "ask {login} to review", again: "ask {login} to review again", remove: "take back the review request to {login}" };
+// A small glyph button in a reviewer row (↻ ask again, × remove, Undo). It stops the click, so the row under it does nothing.
+const rowButton = (id, text, tip, onClick, t) => div().id(id).flex_none().h(20).px(6).rounded(5).flex().items_center().text_size(11.5)
+  .text_color(t.muted).tooltip(tip).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+  .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }).child(text);
 const iconButton = (id, icon, label, onClick, t, enabled = true) =>
   div().id(id).size(24).rounded(5).flex().items_center().justify_center().tooltip(label)
     .when(enabled, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)))
@@ -65,6 +74,10 @@ export default class GithubPrs extends View {
     this.accounts = [];    // gh logins on github.com, active first
     this.data = null;      // { review, mine, other, fix } once a fetch worked
     this.details = null;   // { me, byId }: each PR's reviewers, threads and base (lib/focus.js); null draws the rows as before
+    this.pending = [];     // reviewer changes from the row menu, waiting out their Undo or sent (lib/reviewers.js)
+    this.people = new Map(); // repo → who can be asked to review there; loaded the first time the add field opens
+    this.adding = null;    // the row menu's add field: the text typed so far, or null when it's closed
+    this.popupPr = null;   // the PR whose click menu (popup) is open, for KEY_REVIEWERS
     this.finished = [];    // worktrees we made whose PR is merged or closed
     this.error = null;     // last failure, shown dim; the old data stays
     this.busy = false;
@@ -87,6 +100,7 @@ export default class GithubPrs extends View {
     this.cleaning = new Set(); // worktree paths currently being removed (avoids double-triggering)
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
+    this.atId = null;      // and its id, so the highlight follows the row when the list changes (syncAt)
     this.sizes = new Map(); // PR url → measured row height
     this.rowY = new Map();  // PR url → row top, from the top of the list (walked while the card is built)
     this.cursor = 0; this.seen = 0; this.cardH = 0;
@@ -107,6 +121,7 @@ export default class GithubPrs extends View {
     this.fetch(cx);
     this.checkUpdate(cx);
     cx.timer.every(6 * 60 * 60 * 1000, (cx) => this.checkUpdate(cx));
+    cx.timer.every(1000, (cx) => this.flushReviewers(cx)); // here, not in a click: the send outlives the menu
     cx.timer.every(60 * 1000, (cx) => { if (Date.now() - this.fetchedAt >= prefs().everyMin * 60 * 1000) this.fetch(cx); });
     this.here = null;      // the shown space's checkout: { path, label, ahead, behind } (lib/branches.js shownCheckout)
     this.hereKey = null;   // the shown space and its folder when last checked; render() re-checks when it changes
@@ -193,7 +208,7 @@ export default class GithubPrs extends View {
     for (const ms of [80, 300, 700]) cx.timer.after(ms, () => { if (this.open && this.panel === "list" && !this.menuUp() && !this.handle.is_focused()) this.handle.focus(); });
   }
 
-  closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; cx.notify(); }
+  closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; this.adding = null; cx.notify(); }
 
   // The search and the quick filter narrow the list and select the first match; the arrows, Enter and Esc work as before.
   // Like a click in the card, this keeps a card opened by hover open until Esc or a click outside.
@@ -232,7 +247,7 @@ export default class GithubPrs extends View {
   // Bottom bar: a popup right of the card, as with a click.
   menuFor(pr, cx) {
     if (!this.top) return this.openMenu(pr, this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN, (this.vh || 800) - 60, 28);
-    this.menuPr = pr; this.at = 0;
+    this.menuPr = pr; this.at = 0; this.atId = null; this.adding = null;
     // the cached list shows at once; Herdr's fresh one replaces it
     knownAgents().then((a) => { this.agents = a; cx.notify(); }).catch(() => {});
     cx.notify();
@@ -240,38 +255,79 @@ export default class GithubPrs extends View {
 
   menuRun(extra) { setShared(KEY_REQ, { at: Date.now(), pr: this.menuPr, ...extra }); } // render() sees the request and closes the card
 
-  menuRows(pr, agents, t, open, browser) {
+  // The menu's rows in order: browser, terminal, the PR's reviewers and "Add reviewer" (once its details are in), then
+  // the agents. `this.at` counts over all of them, so the first highlight stays on "Open in browser". While the add
+  // field is open, its suggestions stand in for the reviewer rows, and `this.at` counts over the suggestions alone.
+  // A row's `run(cx)` is its Enter and its click; a reviewer row's `remove(cx)` is its Backspace.
+  menuRows(pr, agents, t, open, browser, rev) {
+    const people = !rev ? [] : rev.adding != null
+      ? rev.suggestions.map((login) => ({ id: `gp-sug-${login}`, kind: "suggest", login, run: (cx) => rev.add(login, cx) }))
+      : [...rev.reviewers.map((r) => ({ id: `gp-rev-${r.login}`, kind: "reviewer", r,
+          run: r.queued ? (cx) => rev.undo(r.queued.id, cx) : canAskAgain(r) ? (cx) => rev.send("again", r.login, cx) : null,
+          remove: r.queued ? (cx) => rev.undo(r.queued.id, cx) : canRemove(r) ? (cx) => rev.send("remove", r.login, cx) : null })),
+        { id: "gp-rev-add", kind: "add", name: "Add reviewer\u2026", run: (cx) => rev.openAdd(cx) }];
     return [
-      { id: "gp-browser", icon: svg(`mods/${MOD}/icons/github.svg`).size(14), name: "Open in browser", hint: "b", run: browser },
-      { id: "gp-terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal in checkout", hint: "t", run: () => open(null) },
-      ...agents.map((a, i) => ({ id: `gp-${a.key}`, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "", run: () => open(a) })),
+      { id: "gp-browser", kind: "open", icon: svg(`mods/${MOD}/icons/github.svg`).size(14), name: "Open in browser", hint: "b", run: browser },
+      { id: "gp-terminal", kind: "open", icon: svg("icons/shell.svg").size(14), name: "Terminal in checkout", hint: "t", run: () => open(null) },
+      ...people,
+      ...agents.map((a, i) => ({ id: `gp-${a.key}`, kind: "agent", icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "", run: () => open(a) })),
     ];
   }
 
-  // The menu's rows: title, browser, terminal, agents. `rows` as from menuRows.
-  menuChildren(pr, rows, t) {
-    const row = (r, i) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected));
+  // The menu: title, browser, terminal, the reviewers (when the details are in), agents. `rows` as from menuRows.
+  menuChildren(pr, rows, t, rev) {
+    if (rev?.adding == null) this.syncAt(rows);
+    const row = (r) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(rev?.adding == null && rows.indexOf(r) === this.at, (e) => e.bg(t.selected));
     return [
-      div().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(`${pr.repo.split("/").pop()}#${pr.number} · ${pr.title}`),
-      row(rows[0], 0), row(rows[1], 1),
+      div().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(`${pr.repo.split("/").pop()}#${pr.number} \u00b7 ${pr.title}`),
+      row(rows[0]), row(rows[1]),
+      ...(rev ? [this.reviewersBlock(pr, rows, rev, t)] : []),
       div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent in the checkout"),
-      v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(rows.slice(2).map((r, i) => row(r, i + 2))),
+      v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(rows.filter((r) => r.kind === "agent").map(row)),
     ];
   }
 
-  inlineMenuRows(t) {
+  inlineMenuRows(t, rev) {
     const pr = this.menuPr;
     const open = (a) => this.menuRun({ agent: a ? { name: a.name, run: a.run, key: a.key } : null });
-    return this.menuRows(pr, this.agents.filter((a) => a.installed), t, open, () => this.menuRun({ browser: true }));
+    return this.menuRows(pr, this.agents.filter((a) => a.installed), t, open, () => this.menuRun({ browser: true }), rev);
   }
 
   menuKey(e, cx) {
-    const rows = this.inlineMenuRows(theme());
-    if (e.key === "down" || e.key === "up") this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
-    else if (e.key === "enter") return rows[this.at]?.run();
-    else if (e.key === "right" || e.key === "escape") this.menuPr = null; // → goes back to the card
-    else { const r = rows.find((x) => x.hint === e.key); if (r) return r.run(); }
+    const rev = this.revMenu(this.menuPr);
+    if (this.menuKeys(e, this.inlineMenuRows(theme(), rev), rev, ["right", "escape"], cx) === "back") { this.menuPr = null; this.adding = null; } // → goes back to the card
     cx.notify();
+  }
+
+  // The highlight follows its row by id, so a list that re-sorts or shrinks under it (a refresh, a sent change) never
+  // moves it onto another person. If its row is gone, it stays at the same place, kept in range. Not while adding:
+  // then `this.at` counts the suggestions.
+  syncAt(rows) {
+    const k = this.atId ? rows.findIndex((r) => r.id === this.atId) : -1;
+    this.at = k >= 0 ? k : Math.max(0, Math.min(this.at, rows.length - 1));
+    this.atId = rows[this.at]?.id ?? null;
+  }
+
+  // Keys in the row menu, the same in the card (top bar) and the popup (bottom bar). `backs`: the keys that leave it.
+  // The add field takes all typing while it's open, so b, t and the digits spell a login there and start nothing.
+  // Backspace has one job in each place: in the field it deletes a letter; on a reviewer row it removes (or undoes).
+  menuKeys(e, rows, rev, backs, cx) {
+    if (rev?.adding != null) {
+      const sug = rows.filter((r) => r.kind === "suggest");
+      if (e.key === "escape") return rev.closeAdd(cx);
+      if (e.key === "down" || e.key === "up") { if (sug.length) this.at = (this.at + (e.key === "down" ? 1 : sug.length - 1)) % sug.length; return; }
+      if (e.key === "enter") { const login = sug[this.at]?.login ?? rev.adding.trim(); return isLogin(login) ? rev.add(login, cx) : undefined; }
+      const q = typed(rev.adding, e);
+      if (q !== null) rev.type(q, cx);
+      return;
+    }
+    this.syncAt(rows);
+    const r = rows[this.at];
+    if (e.key === "down" || e.key === "up") { this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length; this.atId = rows[this.at]?.id; }
+    else if (e.key === "enter") r?.run?.(cx);
+    else if (e.key === "backspace" || e.key === "delete") r?.remove?.(cx);
+    else if (backs.includes(e.key)) return "back";
+    else rows.find((x) => x.hint && x.hint === e.key)?.run(cx);
   }
 
   // Card visibility: open after resting on the chip, close shortly after the pointer leaves both
@@ -316,6 +372,7 @@ export default class GithubPrs extends View {
     setShared(KEY_PREFS, { ...prefs(), account: login });
     this.reply = this.data = this.details = null;
     this.query = ""; this.only = null;
+    this.pending = []; this.people.clear(); this.adding = null; // a change waiting would go out as the new account
     this.finished = [];
     this.fetchedAt = 0;
     this.busy = false;
@@ -362,6 +419,7 @@ export default class GithubPrs extends View {
   // the searches). A failed part leaves its rows as they were and shows in the footer; the parts that worked still count.
   async fetchDetails(cx) {
     if (!this.data) return; // an account switch emptied the list
+    const started = Date.now();
     const account = prefs().account;
     const ids = [...new Set([...this.data.review, ...this.data.mine, ...this.data.other].map((p) => p.id).filter(Boolean))];
     const asks = await Promise.allSettled(chunks(ids).map(async (part) => {
@@ -375,9 +433,135 @@ export default class GithubPrs extends View {
     if (failed) this.error = `Reviewers and threads: ${failed.reason?.message ?? failed.reason}`;
     if (failed && !asks.some((a) => a.status === "fulfilled")) return; // nothing new: keep the last details
     this.details = parseDetails(asks.filter((a) => a.status === "fulfilled").map((a) => a.value));
+    this.pending = this.pending.filter((e) => !(e.doneAt <= started)); // GitHub's own list now holds those changes (this read began after they were done)
     this.apply();
+    this.publishReviewers();
     const people = Object.values(this.details.byId).flatMap((d) => [...(d.latestReviews?.nodes ?? []).map((r) => r?.author), ...(d.reviewRequests?.nodes ?? []).map((q) => q?.requestedReviewer)]);
     this.loadAvatars([...new Set(people.filter((a) => a?.__typename === "User" && a.login).map((a) => a.login))], cx);
+  }
+
+  // ---------- reviewers (the row menu) ----------
+
+  findPr(url) { return this.data && [...this.data.review, ...this.data.mine, ...this.data.other].find((p) => p.url === url); }
+
+  // A PR's reviewers as the menu shows them: with the changes still waiting (for the Undo) or just sent. Null without
+  // details. The popup reads what the bar published, since only the bar holds the queue.
+  reviewersOf(pr) {
+    if (this.menu) { const s = shared(KEY_REVIEWERS); return s?.url === pr.url ? s.reviewers : pr.focus?.reviewers ?? null; }
+    const now = this.findPr(pr.url) ?? pr;
+    return now.focus ? withPending(now.focus.reviewers, this.pending, pr.url) : null;
+  }
+
+  publishReviewers() {
+    if (this.popupPr && this.menuUp()) setShared(KEY_REVIEWERS, { url: this.popupPr.url, reviewers: this.reviewersOf(this.popupPr) });
+  }
+
+  askReviewer(pr, op, login, cx) {
+    this.pending = enqueue(this.pending, pr, op, login, Date.now());
+    this.publishReviewers(); cx.notify();
+  }
+
+  undoReviewer(id, cx) { this.pending = undo(this.pending, id); this.publishReviewers(); cx.notify(); }
+
+  // Each second: send the changes whose Undo time is up, one gh call each, then read the details again so the rows
+  // show GitHub's answer. A failed change is dropped, so its row goes back to how it was; the footer and a toast say why.
+  // `cx` is the timer's, so it outlives the awaits.
+  async flushReviewers(cx) {
+    const now = Date.now();
+    const due = this.pending.filter((e) => !e.sent && e.due <= now);
+    if (!due.length) {
+      if (this.pending.some((e) => !e.sent)) { this.publishReviewers(); cx.notify(); } // the Undo countdown
+      return;
+    }
+    const ids = new Set(due.map((e) => e.id));
+    this.pending = this.pending.map((e) => (ids.has(e.id) ? { ...e, sent: true } : e)); // past undoing now
+    const results = await Promise.all(due.map(async (e) => ({ e, r: await gh(argvFor(e)).catch((err) => ({ code: 1, stderr: String(err?.message ?? err) })) })));
+    const failed = new Set(results.filter((x) => x.r.code !== 0).map((x) => x.e.id));
+    const doneAt = Date.now();
+    this.pending = this.pending.filter((e) => !failed.has(e.id)).map((e) => (ids.has(e.id) ? { ...e, doneAt } : e));
+    const bad = results.find((x) => x.r.code !== 0);
+    if (bad) {
+      this.error = `Couldn't ${FAILED[bad.e.op].replace("{login}", bad.e.login)} on #${bad.e.number}: ${(bad.r.stderr || "gh failed").trim().split("\n")[0]}`;
+      notify({ title: "GitHub PRs", body: this.error, level: "error", timeout: 20000 });
+    }
+    this.publishReviewers(); cx.notify();
+    if (failed.size < due.length) { await this.fetchDetails(cx); cx.notify(); }
+  }
+
+  // Everyone who can review in `repo`, once per repo, for the add field's suggestions.
+  loadPeople(repo, cx) {
+    if (this.people.has(repo)) return;
+    this.people.set(repo, []); // asked: don't ask again while it loads
+    cx.spawn(async (cx) => {
+      const r = await gh(["api", "graphql", "-f", `query=${peopleQuery(repo)}`]).catch(() => null);
+      try { if (r?.code === 0) this.people.set(repo, parsePeople(JSON.parse(r.stdout))); else this.people.delete(repo); } // a failure tries again next time
+      catch { this.people.delete(repo); }
+      cx.notify();
+    });
+  }
+
+  // The reviewer part of the row menu for `pr`, or null when its details aren't in. The card (top bar) queues a
+  // change itself; the popup (bottom bar) asks the bar, which lives on after the popup closes.
+  revMenu(pr) {
+    const reviewers = this.reviewersOf(pr);
+    if (!reviewers) return null;
+    const ask = (extra) => setShared(KEY_REQ, { at: Date.now(), pr, ...extra });
+    const send = (op, login, cx) => (this.menu ? ask({ reviewer: { op, login } }) : this.askReviewer(pr, op, login, cx));
+    const recent = this.menu ? props().recent ?? [] : recentIn(this.data, pr.repo);
+    const exclude = [pr.focus?.author, ...reviewers.map((r) => r.login)].filter(Boolean);
+    const field = (adding, at, cx) => { this.adding = adding; this.at = at; this.atId = null; cx.notify(); }; // the index places it
+    return {
+      reviewers, adding: this.adding,
+      slots: this.menu ? props().slots ?? slots(reviewers.length) : slots(reviewers.length),
+      suggestions: this.adding == null ? [] : suggest(this.adding, recent, this.people.get(pr.repo) ?? [], exclude),
+      send,
+      undo: (id, cx) => (this.menu ? ask({ undo: id }) : this.undoReviewer(id, cx)),
+      add: (login, cx) => { send("add", login, cx); field(null, 2 + reviewers.length, cx); }, // onto the new row: Enter undoes
+      openAdd: (cx) => { this.loadPeople(pr.repo, cx); field("", 0, cx); },
+      closeAdd: (cx) => field(null, 2 + reviewers.length, cx),                              // back onto "Add reviewer"
+      type: (q, cx) => field(q, 0, cx),
+    };
+  }
+
+  // The menu's reviewers: a row each (avatar, verdict, then ↻ ask again, × remove, or Undo while a change waits), and
+  // "Add reviewer". While adding, the typed text and its suggestions take their place. Fixed height: past `slots`, rows scroll.
+  reviewersBlock(pr, rows, rev, t) {
+    const adding = rev.adding != null;
+    const cur = adding ? null : rows[this.at];
+    const hint = adding ? "\u21b5 ask \u00b7 esc back"
+      : cur?.kind === "reviewer" ? [cur.run && (cur.r.queued ? "\u21b5 undo" : "\u21b5 ask again"), cur.remove && !cur.r.queued && "\u232b remove"].filter(Boolean).join(" \u00b7 ") : "";
+    const typedLogin = adding && isLogin(rev.adding.trim()) ? rev.adding.trim() : null;
+    const empty = !adding ? "No reviewer yet" : typedLogin ? `\u21b5 asks ${typedLogin}` : "Type a login";
+    const list = adding
+      ? rows.filter((r) => r.kind === "suggest").map((r, i) => this.menuRow(r.id, this.avatar(r.login, 16, t), r.login, "", r.run, t).when(i === this.at, (e) => e.bg(t.selected)))
+      : rows.filter((r) => r.kind === "reviewer").map((r) => this.reviewerRow(r, rows.indexOf(r) === this.at, t));
+    const add = rows.find((r) => r.kind === "add");
+    return v_flex().flex_none().h(reviewersH(rev.slots))
+      .child(h_flex().h(REV_HEAD).px(9).pt(6).gap(8).items_center().text_size(11).text_color(t.dim)
+        .child(div().flex_1().child("Reviewers")).child(hint))
+      .child(v_flex().id("gp-rev-list").h(rev.slots * REV_ROW).overflow_y_scrollbar()
+        .children(list.length ? list : [div().px(9).h(REV_ROW).flex().items_center().text_size(11).text_color(t.dim).child(empty)]))
+      .child(adding
+        ? h_flex().id("gp-rev-field").h(REV_ROW).px(9).gap(10).rounded(7).items_center().flex_none().border(1).border_color(t.border)
+          .child(div().w(14).text_color(t.dim).child("+"))
+          .child(div().text_color(rev.adding ? t.foreground : t.dim).child(rev.adding || "login or org/team"))
+          .child(div().w(1).h(14).bg(t.foreground))
+        : this.menuRow(add.id, div().w(14).text_color(t.dim).child("+"), add.name, "", add.run, t).when(rows.indexOf(add) === this.at, (e) => e.bg(t.selected)));
+  }
+
+  reviewerRow(row, selected, t) {
+    const { r } = row;
+    const q = r.queued;
+    const left = q ? Math.max(1, Math.ceil((q.due - Date.now()) / 1000)) : 0;
+    const word = q ? `${q.op === "remove" ? "removing" : "asking"} in ${left} s` : r.was ? `${VERDICT[r.state].word}, ${VERDICT[r.was].word} before` : VERDICT[r.state].word;
+    return h_flex().id(row.id).h(REV_ROW).px(9).gap(8).rounded(7).items_center().flex_none()
+      .when(selected, (e) => e.bg(t.selected))
+      .child(this.reviewerAvatar(r, 18, t))
+      .child(div().flex_1().min_w(0).truncate().text_color(q?.op === "remove" ? t.dim : t.foreground).child(r.login))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(word))
+      .when(!!q, (e) => e.child(rowButton(`${row.id}-undo`, "Undo", "Keep it as it was", row.run, t)))
+      .when(!q && !!row.run, (e) => e.child(rowButton(`${row.id}-again`, "\u21bb", `Ask ${r.login} to review again`, row.run, t)))
+      .when(!q && !!row.remove, (e) => e.child(rowButton(`${row.id}-remove`, "\u00d7", `Take back the request to ${r.login}`, row.remove, t)));
   }
 
   // ---------- updates ----------
@@ -453,15 +637,16 @@ export default class GithubPrs extends View {
 
   // The card with its action menu on the left: the popover is anchored at its right edge, so the card stays put.
   withMenu(t) {
-    const rows = this.inlineMenuRows(t);
+    const rev = this.revMenu(this.menuPr);
+    const rows = this.inlineMenuRows(t, rev);
     const width = Math.max(200, Math.min(MENU_W, Math.round((this.vw || 1200) - PANEL_W - CARD_MARGIN - 16)));
     const card = this.card(t); // first: it walks the rows and records where each one sits
-    const h = menuHeight(rows.length - 2);
+    const h = menuHeight(rows.filter((r) => r.kind === "agent").length) + (rev ? reviewersH(rev.slots) : 0);
     const y = LIST_TOP + (this.rowY.get(this.menuPr.url) ?? 0); // level with the row, kept inside the card's height
     const mt = Math.max(0, this.cardH ? Math.min(y, this.cardH - h) : y);
     return h_flex().gap(8).items_start()
       .child(v_flex().id("gp-inline-menu").mt(mt).w(width).h(h).p(5).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
-        .text_size(12.8).text_color(t.foreground).children(this.menuChildren(this.menuPr, rows, t)))
+        .text_size(12.8).text_color(t.foreground).children(this.menuChildren(this.menuPr, rows, t, rev)))
       .child(card);
   }
 
@@ -481,7 +666,11 @@ export default class GithubPrs extends View {
 
   openMenu(p, cardLeft, rowY, rowH) {
     const cached = shared(KNOWN_AGENTS)?.[""] ?? [];
-    const height = menuHeight(cached.filter((a) => a.installed).length);
+    // The popup is a copy of this mod with `pr` as it was at the click. Its height is fixed now, so its reviewer rows
+    // are counted now (more scroll), and it reads the live list, with the changes waiting, from KEY_REVIEWERS.
+    const reviewers = this.reviewersOf(p);
+    const n = reviewers ? slots(reviewers.length) : 0;
+    const height = menuHeight(cached.filter((a) => a.installed).length) + (reviewers ? reviewersH(n) : 0);
     // Top bar: the menu goes left of the card; on a narrow window it shrinks to the room there is (min 200) instead of sliding under the card.
     const width = this.top ? Math.max(200, Math.min(MENU_W, Math.round(cardLeft - 16 - MENU_SHIFT))) : MENU_W;
     const at = this.top
@@ -491,7 +680,10 @@ export default class GithubPrs extends View {
     if (this.menuId) try { closeOverlay(this.menuId); } catch { /* already closed */ }
     this.pinMenu = true;
     setShared(KEY_BEAT, Date.now());
-    this.menuId = openOverlay({ mod: MOD, kind: "popup", width, height, at, props: { pr: p, top: this.top } });
+    this.popupPr = p;
+    this.publishReviewers();
+    const avatars = (reviewers ?? []).map((r) => r.login).filter((l) => this.avatars.has(l));
+    this.menuId = openOverlay({ mod: MOD, kind: "popup", width, height, at, props: { pr: p, top: this.top, slots: n, recent: recentIn(this.data, p.repo), avatars } });
   }
 
   prRow(p, i, key, tags, t) {
@@ -514,7 +706,7 @@ export default class GithubPrs extends View {
           .child(div().flex_none().text_size(11).text_color(t.dim).child(`${p.repo.split("/").pop()}#${p.number}`))
           .when(!!p.focus, (e) => e.children(this.metaBits(p.focus, key, t)))
           .children(tags.map((g) => pill(g.text, g.color, t)))))
-      .when(!!p.focus, (e) => e.child(this.focusChips(p.focus, t)))
+      .when(!!p.focus, (e) => e.child(this.focusChips(p.focus, withPending(p.focus.reviewers, this.pending, p.url), t)))
       .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18)));
   }
 
@@ -539,7 +731,8 @@ export default class GithubPrs extends View {
 
   // A row's right side: open review threads, then the reviewers. One chip for the threads, by whose turn it is:
   // a person wrote last (yours to answer), only bots wrote last, or you did (waiting on them). None open: no chip.
-  focusChips(f, t) {
+  // `people`: the reviewers with the menu's changes (lib/reviewers.js withPending), so a change shows here at once.
+  focusChips(f, people, t) {
     const th = f.threads;
     const s = (n) => (n === 1 ? "" : "s");
     const chip = (icon, n, color, tip, outline = false) => h_flex().flex_none().gap(3).items_center().px(6).h(18).rounded(9).text_size(10.5)
@@ -551,7 +744,6 @@ export default class GithubPrs extends View {
       : th.bots ? chip("bot", th.bots, t.dim, `${th.bots} open thread${s(th.bots)}, last word from ${th.botsBy.join(", ") || "a bot"}`)
       : th.mine ? chip("comment", th.mine, t.dim, `${th.mine} open thread${s(th.mine)}, last word yours: waiting on them`, true)
       : null;
-    const people = f.reviewers;
     const reviewers = !people.length
       ? div().flex_none().px(7).h(20).flex().items_center().rounded(10).border(1).border_dashed().border_color(t.border).text_size(10.5).text_color(t.dim)
         .tooltip("No reviewer yet").child("+ Reviewer")
@@ -859,7 +1051,9 @@ export default class GithubPrs extends View {
 
   initMenu(cx) {
     this.menu = true;
-    this.at = 0; // highlighted row, for the arrow keys
+    this.at = 0; this.atId = null; // highlighted row, for the arrow keys, and its id (syncAt)
+    this.adding = null; this.people = new Map(); // the add-a-reviewer field and its suggestions, as in the bar
+    this.avatars = new Set(props().avatars ?? []); // the reviewers whose picture the bar has on disk
     this.agents = shared(KNOWN_AGENTS)?.[""] ?? []; // Herdr's last list, shown at once
     cx.timer.every(500, () => setShared(KEY_BEAT, Date.now()));
     this.handle = cx.focus_handle();
@@ -873,7 +1067,7 @@ export default class GithubPrs extends View {
   menuRow(id, icon, name, hint, onPick, t) {
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(t.foreground).hover((s) => s.bg(t.selected)).cursor_pointer()
-      .on_click(() => onPick())
+      .when(!!onPick, (e) => e.on_click((_e, cx) => onPick(cx)))
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
   }
 
@@ -888,25 +1082,27 @@ export default class GithubPrs extends View {
       setShared(KEY_REQ, { at: Date.now(), pr, agent: agent ? { name: agent.name, run: agent.run, key: agent.key } : null });
     };
     const browser = () => { close(); setShared(KEY_REQ, { at: Date.now(), pr, browser: true }); };
-    const rows = this.menuRows(pr, agents, t, open, browser);
+    const rev = this.revMenu(pr);
+    const rows = this.menuRows(pr, agents, t, open, browser, rev);
     const back = props().top ? "right" : "left"; // the arrow toward the card
-    return v_flex().min_h(0).w_full().h(menuHeight(agents.length)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(menuHeight(agents.length) + (rev ? reviewersH(rev.slots) : 0)).bg(t.popover).p(5).text_size(12.8)
       .id("gp-menu").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
-        if (e.key === "down" || e.key === "up") { this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length; return cx.notify(); }
-        if (e.key === "enter") return rows[this.at]?.run();
-        if (e.key === back) return close();
-        rows.find((r) => r.hint === e.key)?.run();
+        if (this.menuKeys(e, rows, rev, [back], cx) === "back") return close();
+        cx.notify();
       })
-      .children(this.menuChildren(pr, rows, t));
+      .children(this.menuChildren(pr, rows, t, rev));
   }
 
   render(cx) {
     if (this.picker) return this.picker.render();
     if (this.menu) return this.renderMenu();
     const req = shared(KEY_REQ);
-    if (req && req.at !== this.seenReq) {
+    if (req && req.at !== this.seenReq && (req.reviewer || req.undo)) {
+      this.seenReq = req.at; // a reviewer change from the popup: the popup stays open, so the card does too
+      cx.spawn(async (cx) => (req.undo ? this.undoReviewer(req.undo, cx) : this.askReviewer(req.pr, req.reviewer.op, req.reviewer.login, cx)));
+    } else if (req && req.at !== this.seenReq) {
       this.seenReq = req.at;
       this.pinMenu = false;
       if (this.kbd) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; }

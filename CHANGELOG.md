@@ -13,6 +13,9 @@
   its next step: `Address changes`, `Fix CI`, `Answer bob`, `Merge`, `Add a reviewer`, `Waiting on carol`.
 - The chip counts **your move** in place of `mine` and `to fix`.
 - **N to answer:** a quick filter for your PRs where a person wrote last on an open thread.
+- **Change the reviewers from the click menu:** ask again (↻), take a request back (×), or add someone (type a login
+  or `org/slug`, with suggestions). Each change waits 5 s with an Undo before it goes to GitHub; a refusal puts the
+  row back and says why. This is the mod's first write to GitHub (see "What this mod does").
 - The details come from one extra GraphQL query by PR id (10 points for 18 PRs), so the four searches stay as fast as
   before. With no details, the card looks as it did.
 
