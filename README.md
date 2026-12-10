@@ -46,7 +46,9 @@ remote are never fetched (the picker says "No origin remote").
 ## Requirements
 
 - Herdr desktop app (tested with 0.1.14). Needs Herdr's shipped `workspace-chrome` mod (for its branch, folder and search icons).
-- [`gh`](https://cli.github.com) logged in (2.40+ for the account picker), and `git`.
+- [`gh`](https://cli.github.com) logged in (2.40+ for the account picker; one with `gh pr update-branch` for
+  **Update branch**), and `git`.
+- **Resolve conflicts** needs a Herdr whose `space.new` and `tab.new` take an agent's first message (`task`); 0.1.21 does.
 - macOS is the only platform tested. The helpers are POSIX `sh`; opening a URL uses `open`.
 
 ## Install
@@ -106,7 +108,8 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 - **Conflicts with its base:** on your own PRs, drafts included, the next step reads `Resolve conflicts` and comes
   first. Click it, and the PR's checkout opens with your first coding agent and this task: merge the base in, resolve
   each conflict so both sides' changes stay, run the tests, then commit and push without asking. Never a rebase or a
-  force-push. Someone else's PR never gets this button.
+  force-push. It stops first if the checkout has uncommitted changes. If an agent already works in that checkout, the
+  card shows it and starts no second one. Someone else's PR never gets this button.
 - **Open threads** (the chip at the right): review threads not yet resolved, by who wrote last. Red with a speech
   bubble: a person did, so it is your turn. Grey with a robot: only bots did. Outlined: you did, so you wait on them.
   Top-level comments don't count: they can't be resolved, and nearly all are bot reports. Click the chip to open

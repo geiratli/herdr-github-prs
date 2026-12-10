@@ -33,7 +33,7 @@ const LIST_TOP = 56;            // card top → list top: border 1 + padding 10 
 const MENU_SHIFT = 24;          // measured, not derived: below a top bar the popup landed ~24px right of where cardLeft says
 const CARD_INSET = 12;          // card padding (10) + border (1) + row margin (1): row left edge → card left edge
 const menuHeight = (rows) => Math.min(491, 90 + rows * 31); // browser, terminal, a fix when the PR has one (fixOf), then the agents
-const UPDATED_READ = 5000;     // ms after "Update branch" before the rows are read again: by then the new commit's checks have started (a commit with none reads as ready to merge)
+const UPDATED_READ = 5000;     // ms after "Update branch" before the rows are read again. A guess, not measured: long enough for GitHub to see the new commit; the usual refresh catches anything later
 const MAX_LIST_H = 640;        // px; the list scrolls past this (a mod can't read the window height)
 const HEAD_H = 24, ROW_H = 46, SECTION_GAP = 21; // estimates that size the list to its rows
 const HERE_EVERY = 30 * 1000;   // ms between re-reads of the shown space's ahead/behind (the ↓N pull button); a space switch re-reads at once
@@ -115,7 +115,7 @@ export default class GithubPrs extends View {
     this.pinMenu = false;  // the click menu is open: the card stays until something is picked
     this.latest = null;    // newest release tag on GitHub, when it's newer than VERSION
     this.updating = false;
-    this.updatingPrs = new Set(); // PR urls whose "Update branch" is on its way to GitHub
+    this.fixing = new Set(); // PR urls whose fix is under way: "Update branch" on its way to GitHub, or a checkout opening for an agent
     // Comma-separated "org" or "org/repo" lists; saved as you type.
     const list = (key) => {
       const st = InputState.new({ placeholder: "acme, acme/widgets", value: prefs()[key].join(", ") });
@@ -747,7 +747,9 @@ export default class GithubPrs extends View {
 
   openMenu(p, cardLeft, rowY, rowH) {
     const cached = shared(KNOWN_AGENTS)?.[""] ?? [];
-    const height = menuHeight(2 + (fixOf(p) ? 1 : 0) + cached.filter((a) => a.installed).length);
+    const installed = cached.filter((a) => a.installed).length;
+    const fix = fixOf(p) === "update" || (fixOf(p) === "resolve" && installed) ? 1 : 0; // as menuRows: no agent, no resolve row
+    const height = menuHeight(2 + fix + installed);
     // Top bar: the menu goes left of the card; on a narrow window it shrinks to the room there is (min 200) instead of sliding under the card.
     const width = this.top ? Math.max(200, Math.min(MENU_W, Math.round(cardLeft - 16 - MENU_SHIFT))) : MENU_W;
     const at = this.top
@@ -815,16 +817,16 @@ export default class GithubPrs extends View {
   // A fix the card runs with one press (fixOf): the next step "Resolve conflicts" or "Update branch" drawn as a button in
   // its pill's colour, or the quiet "↻ behind". The press stops here, so the row's menu does not open too.
   fixButton(p, g, t) {
-    const busy = this.updatingPrs.has(p.url);
+    const busy = this.fixing.has(p.url);
     const base = p.focus.merge?.base ?? "its base";
     const tip = g.fix === "resolve"
       ? `This branch has conflicts with ${base}. Click to open its checkout with an agent that merges ${base} in, resolves them and pushes`
       : `This branch is out of date with ${base}. Click and GitHub merges ${base} into it (Update branch)`;
     return h_flex().flex_none().items_center().px(6).h(16).rounded(8).border(1).border_color(g.color).text_size(10).text_color(g.color)
-      .tooltip(busy ? "Updating on GitHub…" : tip)
+      .tooltip(busy ? (g.fix === "resolve" ? "Opening the checkout…" : "Updating on GitHub…") : tip)
       .when(!busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); if (!busy) this.runFix(p, g.fix, cx); })
-      .child(busy ? "Updating…" : g.text);
+      .child(busy ? (g.fix === "resolve" ? "Starting…" : "Updating…") : g.text);
   }
 
   // "resolve": the PR's checkout, found or made as for "Terminal in checkout", with the row menu's first agent and its
@@ -833,20 +835,22 @@ export default class GithubPrs extends View {
     if (kind === "update") return this.update(p, cx);
     const agent = this.agents.find((a) => a.installed);
     if (!agent) return notify({ title: "GitHub PRs", body: "No coding agent found to resolve the conflicts.", level: "error", timeout: 20000 });
+    if (this.fixing.has(p.url)) return; // a second press while the checkout opens would start a second agent
     if (this.kbd) this.closeKeyboard(cx);
-    openPr(p, { name: agent.name, run: agent.run, key: agent.key }, resolveTask(p));
+    this.fixing.add(p.url);
+    openPr(p, { name: agent.name, run: agent.run, key: agent.key }, resolveTask(p)).finally(() => { this.fixing.delete(p.url); cx.notify(); });
   }
 
   // GitHub's "Update branch" for one PR. Its button reads "Updating…" until GitHub answers; a toast gives the result, in
   // GitHub's own words when it refuses (a new conflict, no right to push). The rows are read again UPDATED_READ later.
   update(p, cx) {
-    if (this.updatingPrs.has(p.url)) return;
-    this.updatingPrs.add(p.url);
+    if (this.fixing.has(p.url)) return;
+    this.fixing.add(p.url);
     cx.notify();
     const label = `${p.repo.split("/").pop()}#${p.number}`;
     cx.spawn(async (cx) => {
       const r = await updateBranch(p);
-      this.updatingPrs.delete(p.url);
+      this.fixing.delete(p.url);
       if (r.ok) notify({ title: `Updated ${label}`, body: `GitHub merged ${p.focus?.merge?.base ?? "the base"} into it. Its checks run again.`, level: "success", timeout: 6000 });
       else notify({ title: `Can't update ${label}`, body: r.err, level: "error", timeout: 20000 });
       cx.notify();

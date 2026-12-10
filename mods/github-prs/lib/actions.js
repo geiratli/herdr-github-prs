@@ -33,7 +33,7 @@ const start = (agent, task) => (agent ? { argv: agent.run, ...(task ? { task } :
 
 // Open a PR where its branch lives: a new tab in the space already showing it, else a space for
 // its existing worktree, else a new worktree (never a second one for the same branch).
-// With a `task`, the agent always starts anew, so the message goes to a fresh agent, not one already busy there.
+// With a `task` (the agent's first message), a new agent starts, unless any agent already works in that checkout.
 export async function openPr(pr, agent, task) {
   const label = `${pr.repo.split("/").pop()}#${pr.number}`;
   try {
@@ -63,8 +63,11 @@ export async function openPr(pr, agent, task) {
       run("space.new", { folder: path, ...start(agent, task) });
       return;
     }
-    // Already running that agent in this checkout? Show it instead of starting a second one.
-    const running = !task && agent?.key && panes().find((p) => p.terminal && p.program?.key === agent.key && p.cwd && (p.cwd === at.path || p.cwd.startsWith(at.path + "/")));
+    // Already running that agent in this checkout? Show it instead of starting a second one. With a task, any agent
+    // there counts, as two agents in one tree undo each other's work; it does not get the task, as it may be busy.
+    const inTree = (p) => p.terminal && p.cwd && (p.cwd === at.path || p.cwd.startsWith(at.path + "/"));
+    const running = agent && panes().find((p) => inTree(p) && (task ? p.program?.agent : agent.key && p.program?.key === agent.key));
+    if (running && task) notify({ title: `An agent is already in ${label}'s checkout`, body: "Ask it to resolve the conflicts, or close it and press again.", level: "info", timeout: 10000 });
     if (running) return run("agent.focus", { terminal: running.terminal });
     const space = spaceFor(at.path, wts.map((w) => w.path), spaces(), panes());
     if (space) run("tab.new", { space: space.id, folder: at.path, ...(agent ? { name: agent.name } : {}), ...start(agent, task) });
