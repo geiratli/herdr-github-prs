@@ -268,7 +268,13 @@ export default class GithubPrs extends View {
     const seq = ++this.seq;
     const over = () => this.over.trigger || this.over.card;
     if (over() && !this.open) {
-      cx.timer.after(OPEN_DELAY, (cx) => { if (seq === this.seq && over()) { this.open = true; this.selKey = this.flat()[0]?.key ?? null; this.grab(cx); cx.notify(); } });
+      cx.timer.after(OPEN_DELAY, (cx) => {
+        if (seq !== this.seq || !over()) return;
+        const list = this.flat();
+        this.open = true;
+        this.selKey = (list.find((x) => x.kind === "pr") ?? list[0])?.key ?? null; // the hidden selection is a PR, so stray Enters can't remove a worktree
+        this.grab(cx); cx.notify();
+      });
     } else if (!over() && this.open) {
       const tryClose = (cx) => {
         if (seq !== this.seq || over()) return;
