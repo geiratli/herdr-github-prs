@@ -28,11 +28,13 @@ async function locate(slug) {
   return r.code === 0 ? r.stdout.split("\n")[0].trim() : null;
 }
 
-const start = (agent) => (agent ? { argv: agent.run } : {});
+// `task`: the agent's first message (Herdr's space.new and tab.new take it beside argv).
+const start = (agent, task) => (agent ? { argv: agent.run, ...(task ? { task } : {}) } : {});
 
 // Open a PR where its branch lives: a new tab in the space already showing it, else a space for
 // its existing worktree, else a new worktree (never a second one for the same branch).
-export async function openPr(pr, agent) {
+// With a `task`, the agent always starts anew, so the message goes to a fresh agent, not one already busy there.
+export async function openPr(pr, agent, task) {
   const label = `${pr.repo.split("/").pop()}#${pr.number}`;
   try {
     const main = await locate(pr.repo);
@@ -58,18 +60,25 @@ export async function openPr(pr, agent) {
       }
       setShared(KEY_WORKTREES, { ...(shared(KEY_WORKTREES) ?? {}), [path]: { slug: pr.repo, number: pr.number, url: pr.url, label } });
       // Left unnamed: Herdr then names it after the checkout and nests it under its repo, tree icon and all.
-      run("space.new", { folder: path, ...start(agent) });
+      run("space.new", { folder: path, ...start(agent, task) });
       return;
     }
     // Already running that agent in this checkout? Show it instead of starting a second one.
-    const running = agent?.key && panes().find((p) => p.terminal && p.program?.key === agent.key && p.cwd && (p.cwd === at.path || p.cwd.startsWith(at.path + "/")));
+    const running = !task && agent?.key && panes().find((p) => p.terminal && p.program?.key === agent.key && p.cwd && (p.cwd === at.path || p.cwd.startsWith(at.path + "/")));
     if (running) return run("agent.focus", { terminal: running.terminal });
     const space = spaceFor(at.path, wts.map((w) => w.path), spaces(), panes());
-    if (space) run("tab.new", { space: space.id, folder: at.path, ...(agent ? { name: agent.name } : {}), ...start(agent) });
-    else run("space.new", { folder: at.path, ...start(agent) });
+    if (space) run("tab.new", { space: space.id, folder: at.path, ...(agent ? { name: agent.name } : {}), ...start(agent, task) });
+    else run("space.new", { folder: at.path, ...start(agent, task) });
   } catch (e) {
     fail(`Can't open ${label}`, e?.message ?? e);
   }
+}
+
+// GitHub's own "Update branch": GitHub merges the base into the PR's branch, so no checkout is needed. Never --rebase:
+// that needs a force-push, which breaks any PR stacked on this one. → { ok, err }, err being gh's first line.
+export async function updateBranch(pr) {
+  const r = await gh(["pr", "update-branch", String(pr.number), "-R", pr.repo]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+  return { ok: r.code === 0, err: (r.stderr || r.stdout || "gh failed").trim().split("\n")[0] };
 }
 
 // Worktrees this mod made whose PR is merged or closed. `openUrls`: PRs still in the lists, no need to ask.

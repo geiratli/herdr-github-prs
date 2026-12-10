@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Open the PR from its icon:** click a row's open or draft icon to open the PR on GitHub.
+- **Resolve conflicts:** on your PRs with conflicts, drafts too, the next step reads `Resolve conflicts` and comes
+  first. Click it, or `r` in the row's menu, to open the checkout with your first coding agent. Its task: merge the
+  base in, resolve, test, commit and push without asking, never rebase. GitHub Actions do not run on a PR with
+  conflicts, so it comes before `Fix CI`.
+- **Update branch:** an approved PR behind its base shows the green step `Update branch` in place of `Merge`. Any
+  other PR GitHub lets you update, yours or not, shows a quiet `↻ behind`. Both, and `u` in the menu, run
+  `gh pr update-branch` (a merge, never `--rebase`). A toast says how it went, and the rows reload 5 s later.
+- The details query also reads `mergeStateStatus` and `viewerCanUpdateBranch` (no extra GraphQL points).
+
 - **Where each PR merges:** the row shows its base (`→ release 12-11`), dim when it is the repo's usual one, and
   `on #41` when it is stacked on another listed PR.
 - **Open review threads:** a chip at the right of the row counts unresolved threads by who wrote last: a person

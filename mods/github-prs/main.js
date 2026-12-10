@@ -9,11 +9,11 @@ import { View, div, svg, image } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
 import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes, notify } from "herdr";
 import { isNewer, parseList, summarize } from "./lib/model.js";
-import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots } from "./lib/actions.js";
+import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, typed } from "./lib/search.js";
-import { chunks, detailsQuery, parseDetails, replyOf, withFocus } from "./lib/focus.js";
+import { chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveTask, withFocus } from "./lib/focus.js";
 import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
@@ -32,7 +32,8 @@ const CARD_MARGIN = 54, CARD_TOP = 36; // estimates for opening the menu from th
 const LIST_TOP = 56;            // card top → list top: border 1 + padding 10 + header 24 + gaps/rule 21
 const MENU_SHIFT = 24;          // measured, not derived: below a top bar the popup landed ~24px right of where cardLeft says
 const CARD_INSET = 12;          // card padding (10) + border (1) + row margin (1): row left edge → card left edge
-const menuHeight = (agents) => Math.min(491, 90 + (2 + agents) * 31); // browser + terminal rows, then the agents
+const menuHeight = (rows) => Math.min(491, 90 + rows * 31); // browser, terminal, a fix when the PR has one (fixOf), then the agents
+const UPDATED_READ = 5000;     // ms after "Update branch" before the rows are read again: by then the new commit's checks have started (a commit with none reads as ready to merge)
 const MAX_LIST_H = 640;        // px; the list scrolls past this (a mod can't read the window height)
 const HEAD_H = 24, ROW_H = 46, SECTION_GAP = 21; // estimates that size the list to its rows
 const HERE_EVERY = 30 * 1000;   // ms between re-reads of the shown space's ahead/behind (the ↓N pull button); a space switch re-reads at once
@@ -114,6 +115,7 @@ export default class GithubPrs extends View {
     this.pinMenu = false;  // the click menu is open: the card stays until something is picked
     this.latest = null;    // newest release tag on GitHub, when it's newer than VERSION
     this.updating = false;
+    this.updatingPrs = new Set(); // PR urls whose "Update branch" is on its way to GitHub
     // Comma-separated "org" or "org/repo" lists; saved as you type.
     const list = (key) => {
       const st = InputState.new({ placeholder: "acme, acme/widgets", value: prefs()[key].join(", ") });
@@ -263,29 +265,38 @@ export default class GithubPrs extends View {
 
   menuRun(extra) { setShared(KEY_REQ, { at: Date.now(), pr: this.menuPr, ...extra }); } // render() sees the request and closes the card
 
-  menuRows(pr, agents, t, open, browser) {
+  // `fix(kind)` runs the PR's fix (fixOf). Its row comes after the terminal, not first: Enter on a fresh menu still opens
+  // the browser, so two Enters never push to a branch. "r" or "u" reaches it at once.
+  menuRows(pr, agents, t, open, browser, fix) {
+    const kind = fixOf(pr);
+    const fixRow = kind === "update" ? { id: "gp-update", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: "Update branch", hint: "u", run: () => fix("update") }
+      : kind === "resolve" && agents[0] ? { id: "gp-resolve", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: `Resolve conflicts with ${agents[0].name}`, hint: "r", run: () => fix("resolve") }
+      : null;
     return [
       { id: "gp-browser", icon: svg(`mods/${MOD}/icons/github.svg`).size(14), name: "Open in browser", hint: "b", run: browser },
       { id: "gp-terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal in checkout", hint: "t", run: () => open(null) },
-      ...agents.map((a, i) => ({ id: `gp-${a.key}`, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "", run: () => open(a) })),
+      ...(fixRow ? [fixRow] : []),
+      ...agents.map((a, i) => ({ id: `gp-${a.key}`, agent: true, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "", run: () => open(a) })),
     ];
   }
 
-  // The menu's rows: title, browser, terminal, agents. `rows` as from menuRows.
+  // The menu's rows: title, browser, terminal, the fix if any, agents. `rows` as from menuRows.
   menuChildren(pr, rows, t) {
     const row = (r, i) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected));
+    const first = rows.findIndex((r) => r.agent);
+    const head = first < 0 ? rows.length : first;
     return [
       div().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(`${pr.repo.split("/").pop()}#${pr.number} · ${pr.title}`),
-      row(rows[0], 0), row(rows[1], 1),
+      ...rows.slice(0, head).map(row),
       div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent in the checkout"),
-      v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(rows.slice(2).map((r, i) => row(r, i + 2))),
+      v_flex().flex_1().min_h(0).overflow_y_scrollbar().children(rows.slice(head).map((r, i) => row(r, i + head))),
     ];
   }
 
   inlineMenuRows(t) {
     const pr = this.menuPr;
     const open = (a) => this.menuRun({ agent: a ? { name: a.name, run: a.run, key: a.key } : null });
-    return this.menuRows(pr, this.agents.filter((a) => a.installed), t, open, () => this.menuRun({ browser: true }));
+    return this.menuRows(pr, this.agents.filter((a) => a.installed), t, open, () => this.menuRun({ browser: true }), (fix) => this.menuRun({ fix }));
   }
 
   menuKey(e, cx) {
@@ -711,7 +722,7 @@ export default class GithubPrs extends View {
     const rows = this.inlineMenuRows(t);
     const width = Math.max(200, Math.min(MENU_W, Math.round((this.vw || 1200) - PANEL_W - CARD_MARGIN - 16)));
     const card = this.card(t); // first: it walks the rows and records where each one sits
-    const h = menuHeight(rows.length - 2);
+    const h = menuHeight(rows.length);
     const y = LIST_TOP + (this.rowY.get(this.menuPr.url) ?? 0); // level with the row, kept inside the card's height
     const mt = Math.max(0, this.cardH ? Math.min(y, this.cardH - h) : y);
     return h_flex().gap(8).items_start()
@@ -736,7 +747,7 @@ export default class GithubPrs extends View {
 
   openMenu(p, cardLeft, rowY, rowH) {
     const cached = shared(KNOWN_AGENTS)?.[""] ?? [];
-    const height = menuHeight(cached.filter((a) => a.installed).length);
+    const height = menuHeight(2 + (fixOf(p) ? 1 : 0) + cached.filter((a) => a.installed).length);
     // Top bar: the menu goes left of the card; on a narrow window it shrinks to the room there is (min 200) instead of sliding under the card.
     const width = this.top ? Math.max(200, Math.min(MENU_W, Math.round(cardLeft - 16 - MENU_SHIFT))) : MENU_W;
     const at = this.top
@@ -762,27 +773,35 @@ export default class GithubPrs extends View {
       .on_size_change((sz) => this.sizes.set(p.url, sz.height))
       .on_mouse_down("left", (e, cx) => this.pick(e, p, cx))
       .child(div().size(7).flex_none().rounded_full().bg(ciColor(p.ci, t)).tooltip(p.ci ? `CI: ${p.ci.toLowerCase()}` : "No CI"))
-      .child(div().flex_none().tooltip(p.draft ? "Draft" : "Open") // every listed PR is open (prs.sh asks for is:open), so these two are all
+      // Every listed PR is open (prs.sh asks for is:open), so these two icons are all. A press opens the PR on GitHub and
+      // stops here, as the chips' presses do, so the row's menu does not open too.
+      .child(div().flex_none().size(20).mx(-3).flex().items_center().justify_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(`${p.draft ? "Draft" : "Open"}: click to open it on GitHub`)
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); exec("open", [p.url]).catch(() => {}); })
         .child(svg(`mods/${MOD}/icons/${p.draft ? "pr-draft" : "pr-open"}.svg`).size(14).text_color(p.draft ? t.muted : (t.ansi2 ?? t.done))))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_color(t.foreground).child(p.title))
         .child(h_flex().gap(6).items_center().min_w(0).overflow_hidden()
           .child(div().flex_none().text_size(11).text_color(t.dim).child(`${p.repo.split("/").pop()}#${p.number}`))
-          .when(!!p.focus, (e) => e.children(this.metaBits(p.focus, key, t)))
-          .children(tags.map((g) => pill(g.text, g.color, t)))))
+          .when(!!p.focus, (e) => e.children(this.metaBits(p, key, t)))
+          .children(tags.map((g) => (g.fix && g.fix === fixOf(p) ? this.fixButton(p, g, t) : pill(g.text, g.color, t)))))) // a step is a button only when GitHub allows its fix
       .when(!!p.focus, (e) => e.child(this.focusChips(p, withPending(p.focus.reviewers, this.pending, p.url), t)))
       .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18)));
   }
 
   // The second line's extra: where the PR merges (dim when it is the repo's usual base), and for a review asked of
   // you, who wrote it, its size, its risk label and its age, so you can tell a ten-minute review from an hour's.
-  metaBits(f, key, t) {
+  // After the base: a quiet "↻ behind" button when GitHub can bring the branch up to date (fixOf "update") and the next
+  // step isn't already "Update branch", on anyone's PR.
+  metaBits(p, key, t) {
+    const f = p.focus;
     const dim = (text, tip) => div().flex_none().text_size(11).text_color(t.dim).when(!!tip, (e) => e.tooltip(tip)).child(text);
     const b = f.base;
     const color = b.kind === "stack" ? (t.ansi4 ?? t.accent) : b.kind === "other" ? t.foreground : t.dim;
     const bits = [h_flex().flex_none().gap(3).items_center().text_size(11).text_color(color).tooltip(b.tip)
       .when(b.kind === "stack", (e) => e.child(svg("mods/workspace-chrome/branch.svg").size(10).text_color(color)))
       .child(b.text)];
+    if (fixOf(p) === "update" && f.turn?.fix !== "update") bits.push(this.fixButton(p, { fix: "update", text: "\u21bb behind", color: t.dim }, t));
     if (key !== "review") return bits;
     const n = (x) => x.toLocaleString("en-US");
     if (f.author) bits.push(dim(f.author));
@@ -791,6 +810,48 @@ export default class GithubPrs extends View {
     if (f.risk) bits.push(dim(f.risk, "The PR's risk label"));
     if (f.age) bits.push(dim(`open ${f.age}`, "Time since the PR was opened"));
     return bits;
+  }
+
+  // A fix the card runs with one press (fixOf): the next step "Resolve conflicts" or "Update branch" drawn as a button in
+  // its pill's colour, or the quiet "↻ behind". The press stops here, so the row's menu does not open too.
+  fixButton(p, g, t) {
+    const busy = this.updatingPrs.has(p.url);
+    const base = p.focus.merge?.base ?? "its base";
+    const tip = g.fix === "resolve"
+      ? `This branch has conflicts with ${base}. Click to open its checkout with an agent that merges ${base} in, resolves them and pushes`
+      : `This branch is out of date with ${base}. Click and GitHub merges ${base} into it (Update branch)`;
+    return h_flex().flex_none().items_center().px(6).h(16).rounded(8).border(1).border_color(g.color).text_size(10).text_color(g.color)
+      .tooltip(busy ? "Updating on GitHub…" : tip)
+      .when(!busy, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); if (!busy) this.runFix(p, g.fix, cx); })
+      .child(busy ? "Updating…" : g.text);
+  }
+
+  // "resolve": the PR's checkout, found or made as for "Terminal in checkout", with the row menu's first agent and its
+  // first message (resolveTask). "update": GitHub's "Update branch" (update, below).
+  runFix(p, kind, cx) {
+    if (kind === "update") return this.update(p, cx);
+    const agent = this.agents.find((a) => a.installed);
+    if (!agent) return notify({ title: "GitHub PRs", body: "No coding agent found to resolve the conflicts.", level: "error", timeout: 20000 });
+    if (this.kbd) this.closeKeyboard(cx);
+    openPr(p, { name: agent.name, run: agent.run, key: agent.key }, resolveTask(p));
+  }
+
+  // GitHub's "Update branch" for one PR. Its button reads "Updating…" until GitHub answers; a toast gives the result, in
+  // GitHub's own words when it refuses (a new conflict, no right to push). The rows are read again UPDATED_READ later.
+  update(p, cx) {
+    if (this.updatingPrs.has(p.url)) return;
+    this.updatingPrs.add(p.url);
+    cx.notify();
+    const label = `${p.repo.split("/").pop()}#${p.number}`;
+    cx.spawn(async (cx) => {
+      const r = await updateBranch(p);
+      this.updatingPrs.delete(p.url);
+      if (r.ok) notify({ title: `Updated ${label}`, body: `GitHub merged ${p.focus?.merge?.base ?? "the base"} into it. Its checks run again.`, level: "success", timeout: 6000 });
+      else notify({ title: `Can't update ${label}`, body: r.err, level: "error", timeout: 20000 });
+      cx.notify();
+      if (r.ok) cx.timer.after(UPDATED_READ, (cx) => this.fetch(cx));
+    });
   }
 
   // A row's right side: open review threads, then the reviewers. One chip for the threads, by whose turn it is:
@@ -982,7 +1043,7 @@ export default class GithubPrs extends View {
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
       const add = (node, n, keys = []) => { if (parts.length) parts.push(rule(t)); keys.forEach((k) => this.partOf.set(k, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
-      const turn = (p) => p.focus.turn.step ? [{ text: p.focus.turn.step, color: p.focus.turn.go ? (t.ansi2 ?? t.done) : p.focus.turn.group === "wait" || p.focus.turn.quiet ? t.dim : (t.ansi1 ?? t.blocked) }] : [];
+      const turn = (p) => p.focus.turn.step ? [{ text: p.focus.turn.step, fix: p.focus.turn.fix, color: p.focus.turn.go ? (t.ansi2 ?? t.done) : p.focus.turn.group === "wait" || p.focus.turn.quiet ? t.dim : (t.ansi1 ?? t.blocked) }] : [];
       const mineTags = (p) => p.focus?.turn ? turn(p) : [ // the next step says what "CI failing" or "ready to merge" said
         ...p.reasons.map((text) => ({ text, color: t.ansi1 ?? t.blocked })),
         ...(p.ready
@@ -1155,9 +1216,10 @@ export default class GithubPrs extends View {
       setShared(KEY_REQ, { at: Date.now(), pr, agent: agent ? { name: agent.name, run: agent.run, key: agent.key } : null });
     };
     const browser = () => { close(); setShared(KEY_REQ, { at: Date.now(), pr, browser: true }); };
-    const rows = this.menuRows(pr, agents, t, open, browser);
+    const fix = (kind) => { close(); setShared(KEY_REQ, { at: Date.now(), pr, fix: kind }); };
+    const rows = this.menuRows(pr, agents, t, open, browser, fix);
     const back = props().top ? "right" : "left"; // the arrow toward the card
-    return v_flex().min_h(0).w_full().h(menuHeight(agents.length)).bg(t.popover).p(5).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(menuHeight(rows.length)).bg(t.popover).p(5).text_size(12.8)
       .id("gp-menu").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -1200,6 +1262,7 @@ export default class GithubPrs extends View {
       if (this.kbd) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; this.revPr = null; }
       this.touch(cx);
       if (req.browser) exec("open", [req.pr.url]).catch(() => {});
+      else if (req.fix) this.runFix(req.pr, req.fix, cx);
       else openPr(req.pr, req.agent);
     }
     const breq = shared(KEY_BRANCH_REQ);
