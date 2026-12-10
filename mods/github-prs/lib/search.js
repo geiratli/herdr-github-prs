@@ -11,7 +11,10 @@ export const navigable = (data, finished, narrowed) => [
 ];
 
 // What a query is matched against. Every typed word must appear, in any order, case ignored (fuzzy).
-const words = (p) => `${p.title} ${p.repo} #${p.number} ${p.headRef ?? ""}`;
+// The people count too, once the details are in: who opened the PR, who reviews it, and who wrote last on an open
+// thread. A name is often what you remember of a PR.
+const people = (p) => (p.focus ? [p.focus.author, ...p.focus.reviewers.map((r) => r.login), ...p.focus.threads.by, ...p.focus.threads.botsBy] : []);
+const words = (p) => `${p.title} ${p.repo} #${p.number} ${p.headRef ?? ""} ${people(p).filter(Boolean).join(" ")}`;
 
 // The card's lists cut down to the PRs that match; `fix`, `ready` and `answer` are counted again, so the pills match the rows.
 // `only` is a quick filter from a section's pill: "review", "mine", "other" (that section), "fix" (my PRs to fix), "ready" (my ready PRs),

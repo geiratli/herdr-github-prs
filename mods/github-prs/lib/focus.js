@@ -18,7 +18,7 @@ export const detailsQuery = (ids) => `{ viewer { login } nodes(ids: ${JSON.strin
   labels(first: 10) { nodes { name } }
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } ... on Mannequin { login } } } }
   latestReviews(first: 20) { nodes { author { __typename login } state } }
-  reviewThreads(first: 50) { nodes { isResolved comments(last: 1) { nodes { author { __typename login } } } } } } } }`;
+  reviewThreads(first: 50) { nodes { isResolved comments(last: 1) { nodes { author { __typename login } url } } } } } } }`;
 
 // The replies of one refresh's detail queries → { me, byId }. Empty or failed parts are skipped.
 export const parseDetails = (replies) => {
@@ -69,6 +69,15 @@ export const threadsOf = (d, me) => {
     else { t.people++; add(t.by, a?.login); } // a deleted account has no author: still a person
   }
   return t;
+};
+
+// Where a click on the thread chip goes: the last comment of the first open thread the chip counts. A person's last
+// word comes first, then a bot's, then yours, as in threadsOf, so the click lands on what waits for an answer.
+// Null when no open thread has a link.
+export const threadLink = (d, me) => {
+  const last = (d?.reviewThreads?.nodes ?? []).filter((th) => th && !th.isResolved).map((th) => th.comments?.nodes?.at(-1)).filter((c) => c?.url);
+  const order = (c) => (me && c.author?.login === me ? 2 : c.author?.__typename === "Bot" ? 1 : 0);
+  return last.map((c, i) => [c, i]).sort((a, b) => order(a[0]) - order(b[0]) || a[1] - b[1])[0]?.[0].url ?? null;
 };
 
 // Weekly release branches named "release-branch-YYYY-MM-DD" read as "release MM-DD"; any other name is kept as is.
@@ -156,6 +165,7 @@ export const withFocus = (data, details, now = Date.now(), sort = "attention") =
   const add = (p) => {
     const d = details.byId[p.id];
     if (!d) return p;
+    const link = threadLink(d, details.me);
     return { ...p, focus: {
       base: baseOf({ ...p, base: d.baseRefName, author: d.author?.login }, heads, usual),
       threads: threadsOf(d, details.me),
@@ -164,6 +174,7 @@ export const withFocus = (data, details, now = Date.now(), sort = "attention") =
       size: { add: d.additions ?? 0, del: d.deletions ?? 0 },
       risk: riskOf(d.labels?.nodes),
       age: d.createdAt ? ago(d.createdAt, now) : null,
+      ...(link ? { link } : {}), // only when there is one: no link, no key
     } };
   };
   const mine = data.mine.map(add).map((p) => (p.focus ? { ...p, focus: { ...p.focus, turn: turnOf(p) } } : p));

@@ -11,8 +11,9 @@ in a git worktree made for its branch.
 - **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
   it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
-  the checkout, Herdr switches to it instead of starting another. It also lists the PR's reviewers, to ask for a
-  review, ask again or take a request back (below).
+  the checkout, Herdr switches to it instead of starting another.
+- **Reviewers:** click a row's avatars (or Shift+Enter on a selected row) for their own panel: ask for a review, ask
+  again or take a request back (below).
 - **Worktrees:** a PR without a local checkout gets one under `~/.herdr/worktrees/<repo>/<branch>` (forks use
   `pr-<n>`) and its own Herdr space. Finished PRs are offered for cleanup.
 - **Accounts:** read PRs as any logged-in `gh` account, with per-account git folders and org/repo filters.
@@ -80,10 +81,11 @@ Bind a key in `~/.config/herdr-app/keys.json` (the key is yours to pick; `cmd-sh
 
 The key opens the card with the first row selected: a worktree to clean up when there is one, else the first PR.
 ↑/↓ move. Enter on a PR opens its actions (↑/↓ and Enter again, or the letter or number shown), and Enter on a
-worktree removes it. Esc goes back, then closes.
+worktree removes it. Shift+Enter on a PR opens its reviewers. Esc goes back, then closes.
 
 Type to search: the card takes the keyboard when it opens, by hover too, so you can type at once. Typing narrows the
 list to the PRs whose title, repo, number or branch match, and selects the first. Every word must match, in any order.
+People match too, once the reviewers load: who opened the PR, who reviews it, and who wrote last on an open thread.
 A key or a click keeps a card opened by hover open until Esc or a click outside. A card opened by hover shows no
 selection, so there the first Enter on a worktree row only shows it, and the second removes.
 
@@ -99,9 +101,11 @@ to show all. Esc empties the search, then the quick filter, then closes the card
   `on #<n>`: the PR is stacked on #n and merges after it.
 - **Open threads** (the chip at the right): review threads not yet resolved, by who wrote last. Red with a speech
   bubble: a person did, so it is your turn. Grey with a robot: only bots did. Outlined: you did, so you wait on them.
-  Top-level comments don't count: they can't be resolved, and nearly all are bot reports.
+  Top-level comments don't count: they can't be resolved, and nearly all are bot reports. Click the chip to open
+  the comment that waits on GitHub: a person's first, then a bot's, then your own.
 - **Reviewers:** up to two avatars, then `+N`. The badge is the verdict: ✓ on green approved, ✕ on red changes asked,
-  a ring still waiting, grey commented or dismissed. Hover for every name. A dashed `+ Reviewer` means no one yet.
+  a ring still waiting, grey commented or dismissed. Hover for every name, click to change them. A dashed
+  `+ Reviewer` means no one yet.
   Bots never get an avatar: their threads show in the chip instead.
 - **Whose turn:** with the default sort, My PRs comes in three groups. **Your move**, in this order: changes asked,
   CI failing, a person to answer, ready to merge, no reviewer to wait on, bot threads. **Waiting on others**: a
@@ -113,7 +117,9 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 
 ### Change the reviewers
 
-The click menu lists the PR's reviewers under **Reviewers**, once the details are in:
+Click a row's avatars or its dashed `+ Reviewer`, or press Shift+Enter on a selected row. The reviewers open in their
+own panel beside the card, where the click menu opens (top bar: left of the card; bottom bar: right of it). The click
+menu itself keeps only browser, terminal and agents.
 
 - **↻ Ask again** someone whose review is in (approved, changes asked, commented): GitHub asks them to look again.
 - **× Remove** a request still open. A review already given stays: GitHub can't take it back.
@@ -122,8 +128,8 @@ The click menu lists the PR's reviewers under **Reviewers**, once the details ar
 - Each change waits **5 seconds** with an **Undo** before it goes to GitHub, since GitHub emails the reviewer at once.
   The row and the chip show it straight away. If GitHub refuses (say, the login can't review there), the row goes
   back and a notice says why.
-- Keys: ↑↓ to a reviewer, Enter asks again (or undoes), Backspace removes. In the field, every key types, so `b`, `t`
-  and the digits start nothing there.
+- Keys: ↑↓ to a reviewer, Enter asks again (or undoes), Backspace removes, Esc or the arrow toward the card goes back.
+  In the field every key types.
 
 These come from one query by PR id after the list loads. If it fails, the rows look as they did before and the
 footer says why.
@@ -162,7 +168,7 @@ Community mod managers flag mods that run programs, so, plainly:
   `~/.config/herdr-app/data/github-prs/avatars/`. It force-removes a worktree only when a checkout it started
   seconds earlier fails. Cleanup of finished PRs never uses `--force`.
 - **State:** preferences in Herdr shared state: `github-prs.prefs`, `.request`, `.worktrees`, `.active`, `.menu-beat`,
-  and `.menu-reviewers` (the reviewers of the PR whose click menu is open).
+  and `.menu-reviewers` (the reviewers of the PR whose reviewer popup is open).
 - Herdr does not review mods. Read the code before installing; it is a few hundred lines.
 
 ## Known limits
