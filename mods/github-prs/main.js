@@ -206,7 +206,7 @@ export default class GithubPrs extends View {
       this.selKey = list[n].key;
       this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
     } else if (i >= 0 && list[i].kind === "clean" && e.key === "enter") {
-      this.kbd = true;
+      if (!this.kbd) { this.kbd = true; return cx.notify(); } // it removes, so a card opened by hover shows the selection first
       return this.clean(list[i].item, cx);
     } else if (i >= 0 && list[i].kind === "pr" && (e.key === "enter" || e.key === (this.top ? "left" : "right"))) {
       this.kbd = true;
@@ -268,7 +268,13 @@ export default class GithubPrs extends View {
     const seq = ++this.seq;
     const over = () => this.over.trigger || this.over.card;
     if (over() && !this.open) {
-      cx.timer.after(OPEN_DELAY, (cx) => { if (seq === this.seq && over()) { this.open = true; this.selKey = this.flat()[0]?.key ?? null; this.grab(cx); cx.notify(); } });
+      cx.timer.after(OPEN_DELAY, (cx) => {
+        if (seq !== this.seq || !over()) return;
+        const list = this.flat();
+        this.open = true;
+        this.selKey = (list.find((x) => x.kind === "pr") ?? list[0])?.key ?? null; // the hidden selection is a PR, so stray Enters can't remove a worktree
+        this.grab(cx); cx.notify();
+      });
     } else if (!over() && this.open) {
       const tryClose = (cx) => {
         if (seq !== this.seq || over()) return;
