@@ -3,7 +3,8 @@
 ## Unreleased
 
 - **Worktree cleanup UX:** keyboard navigation (`↑`/`↓` and `Enter`) now reaches rows under **Worktrees to clean up**,
-  and opening the remove-worktree dialog closes the PR card first so the card doesn't cover it.
+  and opening the remove-worktree dialog closes the PR card first so the card doesn't cover it. Enter removes only a
+  selected row you can see: on a card opened by hover, the first Enter just shows the selection.
 - **Ready-to-merge & approved indicators:** PRs under **My PRs** show a green **ready to merge** pill when approved,
   non-draft, and CI is passing (or absent), or **approved** otherwise, plus a clickable **N ready** quick-filter pill
   in the **My PRs** header.
