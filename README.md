@@ -208,6 +208,11 @@ yet. `↻ behind` reads GitHub's `viewerCanUpdateBranch`, because GitHub reads m
 `lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
+Versions: every PR is a release. It raises `VERSION` in `main.js` (major, minor or patch: your call) and adds a
+`## vX.Y.Z - YYYY-MM-DD` section at the top of [CHANGELOG.md](CHANGELOG.md). CI fails until `VERSION` is above
+`main`'s and matches that section. After the merge, CI publishes the GitHub release `vX.Y.Z` with that section as its
+notes, and installed cards offer **Update to vX.Y.Z**. Two open PRs can't share a number: the second to merge takes the next.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). Icon attributions in [NOTICE.md](NOTICE.md).

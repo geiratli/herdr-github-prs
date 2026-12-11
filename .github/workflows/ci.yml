@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,3 +16,40 @@ jobs:
       - run: npm test
       - name: Helper scripts parse under sh and bash
         run: for f in mods/github-prs/helpers/*.sh; do sh -n "$f" && bash -n "$f"; done
+      # Every PR is a release: it must raise VERSION in main.js (major, minor or patch, the author's call).
+      # lib/version.test.js already checks that CHANGELOG.md's newest section matches it.
+      - name: PR raises VERSION above the base branch's
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE"
+          ver() { sed -n 's/^const VERSION = "\(.*\)";.*/\1/p'; }
+          base=$(git show "origin/$BASE:mods/github-prs/main.js" | ver)
+          head=$(ver < mods/github-prs/main.js)
+          echo "base $base, this PR $head"
+          top=$(printf '%s\n%s\n' "$base" "$head" | sort -V | tail -n 1)
+          if [ "$head" = "$base" ] || [ "$top" != "$head" ]; then
+            echo "::error file=mods/github-prs/main.js::Raise VERSION above $base (and add its CHANGELOG.md section)"
+            exit 1
+          fi
+
+  # After a merge to main: the GitHub release for main.js's VERSION, with its CHANGELOG.md section as the notes.
+  # Installed cards offer it as "Update to vX.Y.Z". A VERSION that already has a release is left alone.
+  release:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release VERSION if it has no release yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^const VERSION = "\(.*\)";.*/\1/p' mods/github-prs/main.js)
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is already released"; exit 0; fi
+          awk -v h="## v$v " 'index($0, h) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no section for v$v"; exit 1; }
+          gh release create "v$v" --target "$GITHUB_SHA" --title "v$v" --notes-file notes.md
