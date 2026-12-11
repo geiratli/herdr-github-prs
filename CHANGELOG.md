@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0 - 2026-12-11
+
 - **Open the PR from its icon:** click a row's open or draft icon to open the PR on GitHub.
 - **Resolve conflicts:** on your PRs with conflicts, drafts too, the next step reads `Resolve conflicts` and comes
   first. Click it, or `r` in the row's menu, to open the checkout with Claude Code on Sonnet (else your first coding

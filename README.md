@@ -208,6 +208,11 @@ yet. `↻ behind` reads GitHub's `viewerCanUpdateBranch`, because GitHub reads m
 `lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
+Releasing: every PR adds its lines under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). To release, rename that
+section `## vX.Y.Z - YYYY-MM-DD` (a new empty **Unreleased** above it) and set `VERSION` in `main.js` to match
+(`lib/version.test.js` fails until they do). After the merge, `gh release create vX.Y.Z --target main` with that section
+as the notes. Installed cards then offer **Update to vX.Y.Z**.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). Icon attributions in [NOTICE.md](NOTICE.md).
