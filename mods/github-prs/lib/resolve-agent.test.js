@@ -9,7 +9,7 @@ const codex = agent("codex", "Codex", ["codex", "--no-daemon"]);
 
 assert.equal(RESOLVE_MODEL, "sonnet");
 // Claude Code installed: it runs on Sonnet, even when another agent comes first in the list.
-assert.deepEqual(resolveAgent([codex, claude]), { name: "Claude Code (Sonnet)", run: ["claude", "--model", "sonnet"], key: "claude" });
+assert.deepEqual(resolveAgent([codex, claude]), { name: "Claude Sonnet", run: ["claude", "--model", "sonnet"], key: "claude" });
 // The list's own entry stays as it is: the row menu's plain "Claude Code" keeps the default model.
 assert.deepEqual(claude.run, ["claude"]);
 // Claude Code not installed: the first installed agent, unchanged.

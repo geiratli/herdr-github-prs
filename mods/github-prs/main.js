@@ -270,8 +270,8 @@ export default class GithubPrs extends View {
   menuRows(pr, agents, t, open, browser, fix) {
     const kind = fixOf(pr);
     const resolver = kind === "resolve" ? resolveAgent(agents) : null;
-    const fixRow = kind === "update" ? { id: "gp-update", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: "Update branch", hint: "u", run: () => fix("update") }
-      : resolver ? { id: "gp-resolve", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14), name: `Resolve conflicts with ${resolver.name}`, hint: "r", run: () => fix("resolve") }
+    const fixRow = kind === "update" ? { id: "gp-update", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14).text_color(t.foreground), name: "Update branch", hint: "u", run: () => fix("update") }
+      : resolver ? { id: "gp-resolve", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14).text_color(t.foreground), name: `Resolve with ${resolver.name}`, hint: "r", run: () => fix("resolve") }
       : null;
     return [
       { id: "gp-browser", icon: svg(`mods/${MOD}/icons/github.svg`).size(14), name: "Open in browser", hint: "b", run: browser },
@@ -1209,7 +1209,7 @@ export default class GithubPrs extends View {
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(t.foreground).hover((s) => s.bg(t.selected)).cursor_pointer()
       .on_click((_e, cx) => onPick(cx))
-      .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
+      .child(icon).child(div().flex_1().min_w(0).truncate().child(name)).child(div().flex_none().text_size(11).text_color(t.dim).child(hint));
   }
 
   renderMenu() {

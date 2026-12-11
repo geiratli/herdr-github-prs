@@ -12,6 +12,9 @@
   other PR GitHub lets you update, yours or not, shows a quiet `↻ behind`. Both, and `u` in the menu, run
   `gh pr update-branch` (a merge, never `--rebase`). A toast says how it went, and the rows reload 5 s later.
 - The details query also reads `mergeStateStatus`, `viewerCanUpdateBranch` and `mergeable` (no extra GraphQL points).
+- Row menu: the `Update branch` and `Resolve with Claude Sonnet` rows show their icon, and a long name is cut short
+  instead of running past the menu's edge.
+- README preview redrawn with the current card: turn groups, reviewers, threads, base and the fix buttons.
 
 - **Where each PR merges:** the row shows its base (`→ release 12-11`), dim when it is the repo's usual one, and
   `on #41` when it is stacked on another listed PR.
