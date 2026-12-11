@@ -46,7 +46,9 @@ remote are never fetched (the picker says "No origin remote").
 ## Requirements
 
 - Herdr desktop app (tested with 0.1.14). Needs Herdr's shipped `workspace-chrome` mod (for its branch, folder and search icons).
-- [`gh`](https://cli.github.com) logged in (2.40+ for the account picker), and `git`.
+- [`gh`](https://cli.github.com) logged in (2.40+ for the account picker; one with `gh pr update-branch` for
+  **Update branch**), and `git`.
+- **Resolve conflicts** needs a Herdr whose `space.new` and `tab.new` take an agent's first message (`task`); 0.1.21 does.
 - macOS is the only platform tested. The helpers are POSIX `sh`; opening a URL uses `open`.
 
 ## Install
@@ -96,9 +98,18 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 
 ## What a row tells you
 
+- **The PR icon** (open or draft): click it to open the PR on GitHub. A click anywhere else on the row opens its menu.
 - **Base:** `→ <branch>` after the number. The base most of your listed PRs in that repo use is dim; any other stands out.
   A weekly `release-branch-YYYY-MM-DD` reads as `release MM-DD`. A base that is another listed PR's branch reads
   `on #<n>`: the PR is stacked on #n and merges after it.
+- **Behind its base:** a quiet `↻ behind` after the base when GitHub can bring the branch up to date. Click it, and
+  GitHub merges the base into the branch (its own **Update branch** button). It shows on anyone's PR you can push to,
+  never on one with conflicts.
+- **Conflicts with its base:** on your own PRs, drafts included, the next step reads `Resolve conflicts` and comes
+  first. Click it, and the PR's checkout opens with Claude Code on Sonnet (without Claude Code, your first coding
+  agent) and this task: merge the base in, resolve each conflict so both sides' changes stay, run the tests, then
+  commit and push without asking. Never a rebase or a force-push. It stops first if the checkout has uncommitted changes. If an agent already works in that checkout, the
+  card shows it and starts no second one. Someone else's PR never gets this button.
 - **Open threads** (the chip at the right): review threads not yet resolved, by who wrote last. Red with a speech
   bubble: a person did, so it is your turn. Grey with a robot: only bots did. Outlined: you did, so you wait on them.
   Top-level comments don't count: they can't be resolved, and nearly all are bot reports. Click the chip to open
@@ -107,8 +118,9 @@ to show all. Esc empties the search, then the quick filter, then closes the card
   a ring still waiting, grey commented or dismissed. Hover for every name, click to change them. A dashed
   `+ Reviewer` means no one yet.
   Bots never get an avatar: their threads show in the chip instead.
-- **Whose turn:** with the default sort, My PRs comes in three groups. **Your move**, in this order: changes asked,
-  CI failing, a person to answer, ready to merge, no reviewer to wait on, bot threads. **Waiting on others**: a
+- **Whose turn:** with the default sort, My PRs comes in three groups. **Your move**, in this order:
+  conflicts with the base, changes asked, CI failing, a person to answer, ready to merge (`Update branch` first
+  when it is approved and behind), no reviewer to wait on, bot threads. **Waiting on others**: a
   reviewer, or CI on an approved PR. **Drafts**, folded: click the heading to open them. A search or a quick filter
   always shows drafts. Each row ends with its next step (`Answer bob`, `Merge`, `Waiting on carol`) where the status
   pills were.
@@ -119,7 +131,8 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 
 Click a row's avatars or its dashed `+ Reviewer`, or press Shift+Enter on a selected row. The reviewers open in their
 own panel beside the card, where the click menu opens (top bar: left of the card; bottom bar: right of it). The click
-menu itself keeps only browser, terminal and agents.
+menu itself keeps browser, terminal, the row's fix when it has one (`r` Resolve conflicts, `u` Update branch), and
+agents.
 
 - **↻ Ask again** someone whose review is in (approved, changes asked, commented): GitHub asks them to look again.
 - **× Remove** a request still open. A review already given stays: GitHub can't take it back.
@@ -154,7 +167,7 @@ Community mod managers flag mods that run programs, so, plainly:
   release with `curl`, runs `herdr-app check` on it, and copies it over `mods/github-prs/` (your edits there are
   overwritten). Herdr reloads the mod.
 - Per refresh it makes one GraphQL call to GitHub (four searches) through your own `gh` login, then one more for
-  the listed PRs' reviewers, threads and bases by id (up to 50 PRs a call; 18 PRs cost 10 of GitHub's 5,000 points
+  the listed PRs' reviewers, threads, bases and merge state by id (up to 50 PRs a call; 18 PRs cost 10 of GitHub's 5,000 points
   an hour), plus
   `gh auth status`, and one `gh pr view` per worktree it created whose PR is no longer listed. The first time the
   add-reviewer field opens for a repo, one more call lists who can review there.
@@ -163,7 +176,11 @@ Community mod managers flag mods that run programs, so, plainly:
   `gh auth switch`.
 - **Writes to GitHub:** only when you change a PR's reviewers in the click menu, and only after its 5-second Undo:
   `gh api -X POST` (ask, ask again) or `-X DELETE` (take back) on `repos/<repo>/pulls/<n>/requested_reviewers`,
-  through your own `gh` login. Nothing else in the mod writes to GitHub.
+  through your own `gh` login.
+- **Updates a branch** only when you click `Update branch` or `↻ behind`: `gh pr update-branch <n>`, a merge of the
+  base that GitHub makes on the PR's branch, never `--rebase`. Nothing else in the mod writes to GitHub.
+- **Resolve conflicts** starts a coding agent in the PR's checkout with a task that tells it to push its merge
+  without asking. The push is the agent's, through your git login; the mod itself pushes nothing.
 - **Writes:** git worktrees under `~/.herdr/worktrees`, Herdr spaces and tabs, and avatar images under
   `~/.config/herdr-app/data/github-prs/avatars/`. It force-removes a worktree only when a checkout it started
   seconds earlier fails. Cleanup of finished PRs never uses `--force`.
@@ -178,6 +195,10 @@ Local machine only (not remote spaces), `.git` scan depth 3, at most 100 PRs per
 **Reviewer changes are tested against a stand-in GitHub only.** The calls match GitHub's documented "request
 reviewers" API, but asking, asking again and taking back have not been run on a real PR with real reviewers. A team
 can be asked and taken back, not asked again. Suggestions list at most 100 people per repo; a full login still works.
+
+**Update branch and Resolve conflicts are tested against a stand-in GitHub only.** Neither has run on a real PR
+yet. `↻ behind` reads GitHub's `viewerCanUpdateBranch`, because GitHub reads many behind PRs as `BLOCKED`, not
+`BEHIND`.
 
 **Fork PRs are untested.** The code names their local branch `pr-<number>` and checks them out with
 `gh pr checkout -b`, but this has never been run against a real fork PR. Reports welcome.

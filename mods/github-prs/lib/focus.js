@@ -14,7 +14,9 @@ export const chunks = (list, n = DETAIL_CHUNK) => Array.from({ length: Math.ceil
 
 // One query for up to DETAIL_CHUNK PR ids. `viewer` says who "you" are, for whose turn a thread is.
 // Ids are GitHub node ids (letters, digits, _ and -), so JSON quoting is enough to put them in the query.
+// mergeStateStatus, viewerCanUpdateBranch and mergeable cost no points (12 PRs: the same cost with or without them, measured 2026-12-10).
 export const detailsQuery = (ids) => `{ viewer { login } nodes(ids: ${JSON.stringify(ids)}) { ... on PullRequest { id baseRefName createdAt additions deletions author { login }
+  mergeStateStatus viewerCanUpdateBranch mergeable
   labels(first: 10) { nodes { name } }
   reviewRequests(first: 20) { nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } ... on Mannequin { login } } } }
   latestReviews(first: 20) { nodes { author { __typename login } state } }
@@ -126,6 +128,7 @@ export const baseOf = (p, heads, usual) => {
 // Whose turn one of your PRs is, and the next step, from its details: "move" (yours to do), "wait" (on someone else)
 // or "draft". `rank` orders your moves: what blocks the merge first, a merge next, bot threads last (often noise).
 // Nobody asked and nobody approved means the next step is yours too: to ask for a review.
+// `fix`: a step the card can do with one press (fixOf, below): "resolve" or "update".
 export const turnOf = (p) => {
   const { threads: th, reviewers } = p.focus;
   const failing = p.ci === "FAILURE" || p.ci === "ERROR";
@@ -133,10 +136,16 @@ export const turnOf = (p) => {
   const move = (rank, step) => ({ group: "move", rank, step, ...(rank === 3 ? { go: true } : {}), ...(rank === 5 ? { quiet: true } : {}) });
   const wait = (step) => ({ group: "wait", rank: 9, step });
   const pending = reviewers.filter((r) => r.state === "PENDING");
-  if (p.draft) return { group: "draft", rank: 9, step: failing ? "Fix CI" : "" };
+  // Conflicts come before everything: GitHub Actions don't run on a PR with conflicts, and a review reads a diff that will change.
+  const dirty = p.focus.merge?.state === "DIRTY";
+  if (p.draft) return { group: "draft", rank: 9, step: dirty ? "Resolve conflicts" : failing ? "Fix CI" : "", ...(dirty ? { fix: "resolve" } : {}) };
+  if (dirty) return { ...move(-1, "Resolve conflicts"), fix: "resolve" };
   if (p.decision === "CHANGES_REQUESTED") return move(0, "Address changes");
   if (failing) return move(1, "Fix CI");
   if (th.people) return move(2, th.by.length === 1 ? `Answer ${th.by[0]}` : `Answer ${th.people} threads`);
+  // BEHIND: the base requires an up-to-date branch, so GitHub refuses the merge until it is updated. Only once approved:
+  // before that an update goes stale, as a weekly release branch moves on each push to main (14 of 51 open PRs on one repo).
+  if (p.focus.merge?.state === "BEHIND" && p.decision === "APPROVED") return { ...move(3, "Update branch"), fix: "update" };
   if (p.ready) return move(3, "Merge");
   if (!reviewers.length) return move(4, "Add a reviewer");
   if (!pending.length && p.decision !== "APPROVED") return move(4, "Ask for a review");
@@ -146,6 +155,38 @@ export const turnOf = (p) => {
   return wait(th.mine ? "Waiting on replies" : "Waiting");
 };
 const GROUP = { move: 0, wait: 1, draft: 2 };
+
+// The one fix a row's button runs, or null. "resolve": your own PR has conflicts, and an agent in its checkout merges the
+// base in and pushes. Never on someone else's PR (no turn): that would push a conflict fix into their branch.
+// "update": GitHub can merge the base in with no conflict, on anyone's PR, as its own "Update branch" does.
+// viewerCanUpdateBranch finds a PR that is behind, not mergeStateStatus BEHIND: GitHub reads some behind PRs as BLOCKED
+// (6 of 22 on one repo, 2026-12-10). It is false once the branch is up to date.
+export const fixOf = (p) => {
+  const m = p.focus?.merge;
+  if (!m) return null;
+  if (m.state === "DIRTY") return p.focus.turn ? "resolve" : null;
+  return m.canUpdate ? "update" : null;
+};
+
+// The agent that "resolve" starts: Claude Code on Sonnet when it is installed, else the first installed agent as it is.
+// Sonnet, not Claude Code's default model: merging a base in is routine work (his call, 2026-12-10). → { name, run, key } or null.
+export const RESOLVE_MODEL = "sonnet";
+export const resolveAgent = (agents) => {
+  const claude = agents.find((a) => a.installed && a.key === "claude");
+  if (claude) return { name: `${claude.name} (Sonnet)`, run: [...claude.run, "--model", RESOLVE_MODEL], key: claude.key };
+  const first = agents.find((a) => a.installed);
+  return first ? { name: first.name, run: first.run, key: first.key } : null;
+};
+
+// The first message of the agent that "resolve" starts. One line, as Herdr types it in as the agent's first message.
+// It pushes without asking: the press is the go-ahead. A merge, never a rebase: a rebase needs a force-push, which
+// breaks any PR stacked on this one.
+// The checkout may be one you already use: it stops on uncommitted work, and takes the branch's newest commits first.
+export const resolveTask = (p) => `${p.repo}#${p.number} has merge conflicts with ${p.focus.merge.base}. ` +
+  "If git status shows uncommitted changes, stop and report them. Run git pull --ff-only, and stop and report if it fails. " +
+  `Run git fetch origin, then git merge origin/${p.focus.merge.base}. Resolve each conflict so the changes on both sides stay. ` +
+  "Run the tests for the files you touched. Commit the merge and push it without asking. Never rebase or force-push. " +
+  "Then list each conflict and what you chose.";
 
 // gh's reply as JSON, or null. `gh api graphql` exits 1 when GitHub adds `errors` (say, one PR it can't resolve),
 // yet stdout still has the data for the rest, so the data counts, whatever the exit code.
@@ -174,6 +215,13 @@ export const withFocus = (data, details, now = Date.now(), sort = "attention") =
       size: { add: d.additions ?? 0, del: d.deletions ?? 0 },
       risk: riskOf(d.labels?.nodes),
       age: d.createdAt ? ago(d.createdAt, now) : null,
+      // How the branch stands against its base, when GitHub says: `state` is mergeStateStatus (DIRTY: conflicts; BEHIND,
+      // BLOCKED, CLEAN …; UNKNOWN while GitHub works it out after a push), `canUpdate` is viewerCanUpdateBranch (behind,
+      // and you may merge the base in), `base` the base branch. mergeable CONFLICTING reads as DIRTY too: GitHub can
+      // know the conflict before the state (one PR read UNKNOWN and CONFLICTING, 2026-12-10).
+      // Only when there is a state: no state, no key, as with `link`.
+      ...(d.mergeStateStatus ? { merge: { state: d.mergeable === "CONFLICTING" ? "DIRTY" : d.mergeStateStatus,
+        canUpdate: d.viewerCanUpdateBranch === true, base: d.baseRefName } } : {}),
       ...(link ? { link } : {}), // only when there is one: no link, no key
     } };
   };
