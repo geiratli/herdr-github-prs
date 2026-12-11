@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.2 - 2026-12-11
+
+- **Needs you, at a glance:** on the chip, `review`, `your move` and `to fix` sit on a tinted badge while above
+  zero, in the colour and look of Herdr's own **Needs you** on an agent. Zero counts, `other` and `to clean` stay
+  plain. `review` takes that colour too, in place of brown. At 340 px the branch icon still shows beside two
+  badges, `↓N` and `to clean`.
+
 ## v0.2.1 - 2026-12-11
 
 - **Opens on the PR you're working on:** the card selects the PR checked out in the space you open it from (same
