@@ -1,7 +1,5 @@
 # Changelog
 
-## Unreleased
-
 ## v0.2.0 - 2026-12-11
 
 - **Open the PR from its icon:** click a row's open or draft icon to open the PR on GitHub.
