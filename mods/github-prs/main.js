@@ -18,7 +18,7 @@ import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQ
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
-const VERSION = "0.2.1";       // bump with each release tag; the card offers newer GitHub releases
+const VERSION = "0.2.2";       // bump with each release tag; the card offers newer GitHub releases
 const REPO = "geiratli/herdr-github-prs";
 const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
@@ -677,18 +677,28 @@ export default class GithubPrs extends View {
     if (!this.open) { this.query = ""; this.only = null; } // one spot for every way the card closes
     const t = theme();
     const d = this.data;
-    const stat = (label, n, color) =>
-      h_flex().gap(5).flex_none().whitespace_nowrap()
+    // `tint`: a count that waits on you sits on a tinted badge while above zero, its words in its colour too. It is the
+    // look of Herdr's own "Needs you" badge on an agent (the agents mod: t.blocked + "26", safe in every theme), so the
+    // bar says "this needs you" as the sidebar does. A coloured digit beside grey words was easy to miss.
+    // mx(-2) takes part of the fill's padding out of the gap(8) to its neighbours, so a badge widens the chip by 6 px,
+    // not 10: at 340 px, two badges beside ↓N and "to clean" would otherwise push the branch icon off the left edge.
+    // Two badges side by side still keep 4 px between them.
+    const stat = (label, n, color, tint = false) => {
+      const on = tint && n > 0;
+      return h_flex().gap(5).flex_none().whitespace_nowrap()
+        .when(on, (e) => e.px(5).mx(-2).h(18).rounded(5).bg(color + "26"))
         .child(div().text_color(n ? color : t.dim).child(d ? String(n) : "—"))
-        .child(div().text_size(this.top ? 11.5 : 10.5).text_color(t.dim).child(label));
+        .child(div().text_size(this.top ? 11.5 : 10.5).text_color(on ? color : t.dim).child(label));
+    };
     const content = h_flex().id("gp-content").gap(8).items_center().flex_none()
       .child(div().id("gp-logo").cursor_pointer().tooltip("Switch account")
         .on_click((_e, cx) => { cx.stop_propagation(); this.showAccounts(cx); })
         .child(svg(`mods/${MOD}/icons/github.svg`).size(this.top ? 16 : 14).text_color(t.muted)))
-      .child(stat("review", d?.review.length ?? 0, t.ansi3 ?? t.done))
+      // Reviews asked of you, your move and to fix all wait on you: one colour, Herdr's "needs you" (t.blocked).
+      .child(stat("review", d?.review.length ?? 0, t.blocked, true))
       // With details, one count says what is yours to do (lib/focus.js turnOf); "to fix" is part of it.
-      .when(d?.move == null, (e) => e.child(stat("mine", d?.mine.length ?? 0, t.foreground)).child(stat("to fix", d?.fix ?? 0, t.ansi1 ?? t.blocked)))
-      .when(d?.move != null, (e) => e.child(stat("your move", d.move, t.ansi1 ?? t.blocked)))
+      .when(d?.move == null, (e) => e.child(stat("mine", d?.mine.length ?? 0, t.foreground)).child(stat("to fix", d?.fix ?? 0, t.blocked, true)))
+      .when(d?.move != null, (e) => e.child(stat("your move", d.move, t.blocked, true)))
       .child(stat("other", d?.other.length ?? 0, t.foreground))
       .when(this.finished.length > 0, (e) => e.child(stat("to clean", this.finished.length, t.ansi3 ?? t.done)))
       .when(this.error != null, (e) => e.child(div().text_color(t.ansi1 ?? t.blocked).child("!")));

@@ -8,6 +8,8 @@ in a git worktree made for its branch.
 
 - **Chip:** `review` (asked of you), `your move` (your PRs that wait on you; before the reviewers load: `mine`
   and `to fix`), `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
+  A count that waits on you (`review`, `your move`, `to fix`) sits on a tinted badge while above zero, in the colour
+  and look of Herdr's own **Needs you** on an agent.
 - **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
   it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
