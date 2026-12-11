@@ -173,7 +173,7 @@ export const fixOf = (p) => {
 export const RESOLVE_MODEL = "sonnet";
 export const resolveAgent = (agents) => {
   const claude = agents.find((a) => a.installed && a.key === "claude");
-  if (claude) return { name: `${claude.name} (Sonnet)`, run: [...claude.run, "--model", RESOLVE_MODEL], key: claude.key };
+  if (claude) return { name: "Claude Sonnet", run: [...claude.run, "--model", RESOLVE_MODEL], key: claude.key };
   const first = agents.find((a) => a.installed);
   return first ? { name: first.name, run: first.run, key: first.key } : null;
 };
