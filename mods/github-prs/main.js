@@ -834,12 +834,15 @@ export default class GithubPrs extends View {
   // and its first message (resolveTask). "update": GitHub's "Update branch" (update, below).
   runFix(p, kind, cx) {
     if (kind === "update") return this.update(p, cx);
-    const agent = resolveAgent(this.agents);
-    if (!agent) return notify({ title: "GitHub PRs", body: "No coding agent found to resolve the conflicts.", level: "error", timeout: 20000 });
     if (this.fixing.has(p.url)) return; // a second press while the checkout opens would start a second agent
     if (this.kbd) this.closeKeyboard(cx);
     this.fixing.add(p.url);
-    openPr(p, agent, resolveTask(p)).finally(() => { this.fixing.delete(p.url); cx.notify(); });
+    // Herdr's list now, not the bar's: the bar's is the cache from its start, which is empty without the new-menu mod.
+    knownAgents().then((a) => (this.agents = a), () => this.agents).then((agents) => {
+      const agent = resolveAgent(agents);
+      if (!agent) return notify({ title: "GitHub PRs", body: "No coding agent found to resolve the conflicts.", level: "error", timeout: 20000 });
+      return openPr(p, agent, resolveTask(p));
+    }).finally(() => { this.fixing.delete(p.url); cx.notify(); });
   }
 
   // GitHub's "Update branch" for one PR. Its button reads "Updating…" until GitHub answers; a toast gives the result, in
