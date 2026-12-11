@@ -12,13 +12,13 @@ import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
-import { cleanKey, narrow, navigable, typed } from "./lib/search.js";
+import { cleanKey, narrow, navigable, startKey, typed } from "./lib/search.js";
 import { chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveAgent, resolveTask, withFocus } from "./lib/focus.js";
 import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
-const VERSION = "0.2.0";       // bump with each release tag; the card offers newer GitHub releases
+const VERSION = "0.2.1";       // bump with each release tag; the card offers newer GitHub releases
 const REPO = "geiratli/herdr-github-prs";
 const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
@@ -205,7 +205,8 @@ export default class GithubPrs extends View {
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
     this.kbd = true; this.open = true; this.panel = "list";
-    this.selKey = this.flat()[0]?.key ?? null;
+    this.selKey = startKey(this.flat(), this.here);
+    this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
     this.grab(cx);
     cx.notify();
   }
@@ -353,9 +354,9 @@ export default class GithubPrs extends View {
     if (over() && !this.open) {
       cx.timer.after(OPEN_DELAY, (cx) => {
         if (seq !== this.seq || !over()) return;
-        const list = this.flat();
         this.open = true;
-        this.selKey = (list.find((x) => x.kind === "pr") ?? list[0])?.key ?? null; // the hidden selection is a PR, so stray Enters can't remove a worktree
+        this.selKey = startKey(this.flat(), this.here); // the hidden selection is a PR, so stray Enters can't remove a worktree
+        this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
         this.grab(cx); cx.notify();
       });
     } else if (!over() && this.open) {

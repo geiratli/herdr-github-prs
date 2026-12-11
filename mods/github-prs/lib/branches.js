@@ -1,7 +1,7 @@
 // Impure: the GitHub Desktop-style picker's git work. Pick a repo from your git folders, pick a branch,
 // and it opens as a Herdr space nested under the repo's (each branch in its own worktree).
 import { exec, run, notify, spaces, panes, home, appHome } from "herdr";
-import { parseBranches, parseRepos, parseWorktrees, pullPlan, spaceCwd, spaceFor, worktreePath } from "./repo.js";
+import { parseBranches, parseRepos, parseWorktrees, pullPlan, slugFromRemote, spaceCwd, spaceFor, worktreePath } from "./repo.js";
 import { currentLogin, prefs, rootsOf } from "./actions.js";
 
 const MOD = "github-prs";
@@ -116,16 +116,19 @@ export async function shownCheckout() {
   const cwd = s && !s.machine ? spaceCwd(s, panes()) : "";
   if (!cwd) return null;
   try {
-    const [top, common, branch, counts] = await Promise.all([
+    const [top, common, branch, counts, origin] = await Promise.all([
       git(cwd, ["rev-parse", "--show-toplevel"]),
       git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
       git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]),
       git(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]),
+      git(cwd, ["remote", "get-url", "origin"]),
     ]);
     if (!top.ok) return null;
     const repo = common.ok ? common.out.replace(/\/\.git$/, "").split("/").pop() : top.out.split("/").pop();
     const [ahead = 0, behind = 0] = counts.ok ? counts.out.split(/\s+/).map(Number) : [];
-    return { path: top.out, label: `${repo} · ${branch.ok ? branch.out : "detached"}`, ahead, behind };
+    // slug and branch: which listed PR this checkout is (lib/search.js startKey)
+    return { path: top.out, label: `${repo} · ${branch.ok ? branch.out : "detached"}`, ahead, behind,
+      slug: origin.ok ? slugFromRemote(origin.out) : null, branch: branch.ok ? branch.out : null };
   } catch {
     return null;
   }
