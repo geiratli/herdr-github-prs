@@ -1,6 +1,6 @@
 // Pure: the card's type-to-search. The card keeps the keyboard and builds the query from its own key
 // presses, because a text field would take ← and →, which open a PR's action menu.
-import { fuzzy } from "./repo.js";
+import { branchFor, fuzzy } from "./repo.js";
 
 export const cleanKey = (w) => `clean:${w.path}`;
 
@@ -9,6 +9,13 @@ export const navigable = (data, finished, narrowed) => [
   ...(!narrowed ? (finished ?? []).map((w) => ({ kind: "clean", key: cleanKey(w), item: w })) : []),
   ...(data ? [...data.review, ...data.mine, ...data.other].map((p) => ({ kind: "pr", key: p.url, item: p })) : []),
 ];
+
+// The row the card selects as it opens: the PR checked out in the space you came from (its origin repo and branch;
+// a fork's worktree is on pr-<n>), else the first PR, else the first row. `here`: shownCheckout's { slug, branch }.
+export const startKey = (list, here) => {
+  const at = here?.slug && here.branch && list.find((x) => x.kind === "pr" && x.item.repo?.toLowerCase() === here.slug && branchFor(x.item) === here.branch);
+  return (at || list.find((x) => x.kind === "pr") || list[0])?.key ?? null;
+};
 
 // What a query is matched against. Every typed word must appear, in any order, case ignored (fuzzy).
 // The people count too, once the details are in: who opened the PR, who reviews it, and who wrote last on an open

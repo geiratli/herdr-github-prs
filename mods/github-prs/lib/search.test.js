@@ -1,6 +1,6 @@
 // Run: node lib/search.test.js
 import assert from "node:assert";
-import { cleanKey, narrow, navigable, typed } from "./search.js";
+import { cleanKey, narrow, navigable, startKey, typed } from "./search.js";
 
 const pr = (number, title, repo, headRef, reasons = [], ready = false) => ({ number, title, repo, headRef, url: `u${number}`, reasons, ready });
 const data = {
@@ -56,4 +56,14 @@ assert.deepEqual(navigable(data, finished, true).map((x) => [x.kind, x.key]), [
   ["pr", "u1"], ["pr", "u2"], ["pr", "u3"], ["pr", "u1201"],
 ]);
 assert.deepEqual(navigable(null, finished, false).map((x) => x.key), [cleanKey(finished[0])]);
+
+// Opening selects the PR checked out in the space you came from, else the first PR (never a cleanup row), else the first row.
+const rows = navigable(data, finished, false);
+assert.equal(startKey(rows, { slug: "acme/web", branch: "deps" }), "u3");
+assert.equal(startKey(rows, { slug: "acme/web", branch: "main" }), "u1");          // no PR for that branch
+assert.equal(startKey(rows, { slug: "acme/herdr", branch: "deps" }), "u1");        // same branch name, other repo
+assert.equal(startKey(rows, null), "u1");
+assert.equal(startKey(navigable({ ...data, other: [{ ...data.other[0], cross: true }] }, [], false), { slug: "other/flow", branch: "pr-1201" }), "u1201"); // a fork's worktree
+assert.equal(startKey(navigable(null, finished, false), null), cleanKey(finished[0]));
+assert.equal(startKey([], null), null);
 console.log("ok");
