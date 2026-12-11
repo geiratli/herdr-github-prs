@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.0 - 2026-12-11
+## v0.2.1 - 2026-12-11
 
 - **Opens on the PR you're working on:** the card selects the PR checked out in the space you open it from (same
   `origin` repo and branch; a fork's `pr-<n>` worktree too) and scrolls to it. No such PR: the top PR, as before.

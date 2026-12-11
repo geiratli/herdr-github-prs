@@ -18,7 +18,7 @@ import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQ
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
-const VERSION = "0.3.0";       // bump with each release tag; the card offers newer GitHub releases
+const VERSION = "0.2.1";       // bump with each release tag; the card offers newer GitHub releases
 const REPO = "geiratli/herdr-github-prs";
 const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
