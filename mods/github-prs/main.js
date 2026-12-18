@@ -18,7 +18,7 @@ import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQ
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
-const VERSION = "0.2.2";       // bump with each release tag; the card offers newer GitHub releases
+const VERSION = "0.2.3";       // bump with each release tag; the card offers newer GitHub releases
 const REPO = "geiratli/herdr-github-prs";
 const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
@@ -98,7 +98,8 @@ export default class GithubPrs extends View {
     ]);
     this.handle = cx.focus_handle(); // keyboard: the card takes it when opened with the key (keys.json → github-prs.toggle)
     this.scroll = ScrollHandle.new();
-    this.partOf = new Map(); // row key → index of its section in the list, to scroll the selection into view
+    this.partOf = new Map(); // row key → index of its row in the list, to scroll the selection into view
+    this.keyOf = new Map();  // row element → its key, while the card is built (fills partOf)
     this.kbd = false;      // opened with the key: stays until Escape, a pick, or a click outside
     this.selKey = null;    // keyboard selection (PR url or clean:<path>, so it survives a refresh)
     this.query = "";       // the search typed while the card has the keyboard; emptied when the card closes
@@ -205,6 +206,7 @@ export default class GithubPrs extends View {
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
     this.kbd = true; this.open = true; this.panel = "list";
+    this.menuPr = null; this.revPr = null; this.adding = null; // not every close clears these: each open starts on the list
     this.selKey = startKey(this.flat(), this.here);
     this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
     this.grab(cx);
@@ -268,7 +270,8 @@ export default class GithubPrs extends View {
 
   // `fix(kind)` runs the PR's fix (fixOf). Its row comes after the terminal, not first: Enter on a fresh menu still opens
   // the browser, so two Enters never push to a branch. "r" or "u" reaches it at once.
-  menuRows(pr, agents, t, open, browser, fix) {
+  // `review(cx)`: the reviewer panel with its add field open; null while the PR's details aren't in.
+  menuRows(pr, agents, t, open, browser, fix, review = null) {
     const kind = fixOf(pr);
     const resolver = kind === "resolve" ? resolveAgent(agents) : null;
     const fixRow = kind === "update" ? { id: "gp-update", icon: svg(`mods/${MOD}/icons/refresh.svg`).size(14).text_color(t.foreground), name: "Update branch", hint: "u", run: () => fix("update") }
@@ -278,6 +281,7 @@ export default class GithubPrs extends View {
       { id: "gp-browser", icon: svg(`mods/${MOD}/icons/github.svg`).size(14), name: "Open in browser", hint: "b", run: browser },
       { id: "gp-terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal in checkout", hint: "t", run: () => open(null) },
       ...(fixRow ? [fixRow] : []),
+      ...(review ? [{ id: "gp-add-reviewer", icon: div().w(14).text_color(t.foreground).child("+"), name: "Add a reviewer", hint: "a", run: review }] : []),
       ...agents.map((a, i) => ({ id: `gp-${a.key}`, agent: true, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "", run: () => open(a) })),
     ];
   }
@@ -298,15 +302,16 @@ export default class GithubPrs extends View {
   inlineMenuRows(t) {
     const pr = this.menuPr;
     const open = (a) => this.menuRun({ agent: a ? { name: a.name, run: a.run, key: a.key } : null });
-    return this.menuRows(pr, this.agents.filter((a) => a.installed), t, open, () => this.menuRun({ browser: true }), (fix) => this.menuRun({ fix }));
+    const review = this.reviewersOf(pr) ? (cx) => { this.reviewersFor(pr, cx); this.revMenu(pr)?.openAdd(cx); } : null;
+    return this.menuRows(pr, this.agents.filter((a) => a.installed), t, open, () => this.menuRun({ browser: true }), (fix) => this.menuRun({ fix }), review);
   }
 
   menuKey(e, cx) {
     const rows = this.inlineMenuRows(theme());
     if (e.key === "down" || e.key === "up") this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
-    else if (e.key === "enter") return rows[this.at]?.run();
+    else if (e.key === "enter") return rows[this.at]?.run(cx);
     else if (e.key === "right" || e.key === "escape") this.menuPr = null; // → goes back to the card
-    else { const r = rows.find((x) => x.hint === e.key); if (r) return r.run(); }
+    else { const r = rows.find((x) => x.hint === e.key); if (r) return r.run(cx); }
     cx.notify();
   }
 
@@ -355,6 +360,7 @@ export default class GithubPrs extends View {
       cx.timer.after(OPEN_DELAY, (cx) => {
         if (seq !== this.seq || !over()) return;
         this.open = true;
+        this.menuPr = null; this.revPr = null; this.adding = null; // as toggleKeyboard
         this.selKey = startKey(this.flat(), this.here); // the hidden selection is a PR, so stray Enters can't remove a worktree
         this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
         this.grab(cx); cx.notify();
@@ -618,7 +624,7 @@ export default class GithubPrs extends View {
 
   // The bottom bar's reviewer popup: a copy of this mod with `pr` as it was at the press. Its height is fixed now, so
   // its rows are counted now (more scroll). It reads the live list, with the changes waiting, from KEY_REVIEWERS.
-  openRevPopup(p, cardRight, rowY, rowH) {
+  openRevPopup(p, cardRight, rowY, rowH, adding = false) {
     const reviewers = this.reviewersOf(p);
     if (!reviewers) return;
     const n = slots(reviewers.length);
@@ -630,7 +636,7 @@ export default class GithubPrs extends View {
     this.popupPr = p;
     this.publishReviewers();
     const avatars = reviewers.map((r) => r.login).filter((l) => this.avatars.has(l));
-    this.menuId = openOverlay({ mod: MOD, kind: "popup", width: MENU_W, height, at, props: { pr: p, reviewers: true, top: this.top, slots: n, recent: recentIn(this.data, p.repo), avatars } });
+    this.menuId = openOverlay({ mod: MOD, kind: "popup", width: MENU_W, height, at, props: { pr: p, reviewers: true, adding, top: this.top, slots: n, recent: recentIn(this.data, p.repo), avatars } });
   }
 
   reviewerRow(row, selected, t) {
@@ -761,7 +767,8 @@ export default class GithubPrs extends View {
     const cached = shared(KNOWN_AGENTS)?.[""] ?? [];
     const installed = cached.filter((a) => a.installed).length;
     const fix = fixOf(p) === "update" || (fixOf(p) === "resolve" && installed) ? 1 : 0; // as menuRows: no agent, no resolve row
-    const height = menuHeight(2 + fix + installed);
+    const height = menuHeight(2 + fix + installed + (this.reviewersOf(p) ? 1 : 0)); // + "Add a reviewer"
+    this.menuAt = { cardLeft, rowY, rowH }; // "Add a reviewer" opens the reviewer popup here
     // Top bar: the menu goes left of the card; on a narrow window it shrinks to the room there is (min 200) instead of sliding under the card.
     const width = this.top ? Math.max(200, Math.min(MENU_W, Math.round(cardLeft - 16 - MENU_SHIFT))) : MENU_W;
     const at = this.top
@@ -779,7 +786,7 @@ export default class GithubPrs extends View {
     this.rowY.set(p.url, this.cursor);
     this.cursor += (this.sizes.get(p.url) ?? ROW_H) + 2; // + the gap below
     const arrow = (g) => div().flex_none().px(2).text_size(14).text_color(t.muted).tooltip(`Press ${g} for actions`).child(g); // points to where the menu opens
-    return h_flex().id(`gp-${key}-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
+    return this.keyed(p.url, h_flex().id(`gp-${key}-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
       .when(this.kbd && this.top, (e) => e.child(p.url === this.selKey ? arrow("←") : div().flex_none().w(18))) // a gap on the other rows, so the text doesn't jump
       .hover((s) => s.bg(t.hover))
       .when(this.kbd && p.url === this.selKey, (e) => e.bg(t.selected))
@@ -800,8 +807,10 @@ export default class GithubPrs extends View {
           .when(!!p.focus, (e) => e.children(this.metaBits(p, key, t)))
           .children(tags.map((g) => (g.fix && g.fix === fixOf(p) ? this.fixButton(p, g, t) : pill(g.text, g.color, t)))))) // a step is a button only when GitHub allows its fix
       .when(!!p.focus, (e) => e.child(this.focusChips(p, withPending(p.focus.reviewers, this.pending, p.url), t)))
-      .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18)));
+      .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18))));
   }
+
+  keyed(key, el) { this.keyOf.set(el, key); return el; }
 
   // The second line's extra: where the PR merges (dim when it is the repo's usual base), and for a review asked of
   // you, who wrote it, its size, its risk label and its age, so you can tell a ten-minute review from an hour's.
@@ -947,16 +956,15 @@ export default class GithubPrs extends View {
     const total = list.length + folded;
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2; // gap to the section above, heading, gap
     if (!total) this.cursor += 17 + 2;
-    return v_flex().gap(2)
-      .child(h_flex().gap(6).items_center().px(6).h(20)
+    return [h_flex().gap(6).items_center().px(6).h(20)
         .child(div().font_semibold().child(title))
         .child(total || this.only === key ? this.quickPill(key, String(total), t.dim, t) : pill("0", t.dim, t))
         .when(extra?.answer != null && (extra.answer > 0 || this.only === "answer"), (e) => e.child(this.quickPill("answer", `${extra.answer} to answer`, t.ansi1 ?? t.blocked, t)))
         .when(extra?.fix != null && (extra.fix > 0 || this.only === "fix"), (e) => e.child(this.quickPill("fix", `${extra.fix} to fix`, t.ansi1 ?? t.blocked, t)))
-        .when(extra?.ready != null && (extra.ready > 0 || this.only === "ready"), (e) => e.child(this.quickPill("ready", `${extra.ready} ready`, t.ansi2 ?? t.done, t))))
-      .children(total
+        .when(extra?.ready != null && (extra.ready > 0 || this.only === "ready"), (e) => e.child(this.quickPill("ready", `${extra.ready} ready`, t.ansi2 ?? t.done, t))),
+      ...(total
         ? (extra?.grouped ? this.turnRows(list, key, tagsOf, t, folded) : prefs().sort === "repo" ? this.groupRows(list, key, tagsOf, t) : list.map((p, i) => this.prRow(p, i, key, tagsOf(p), t)))
-        : [div().px(6).text_size(11).text_color(t.dim).truncate().child(empty)]);
+        : [div().px(6).text_size(11).text_color(t.dim).truncate().child(empty)])];
   }
 
   // My PRs grouped by whose turn it is (lib/focus.js turnOf), a dim heading above each group. A click on the Drafts
@@ -995,12 +1003,11 @@ export default class GithubPrs extends View {
   cleanSection(t) {
     this.cursor += (this.seen++ ? SECTION_GAP : 0) + 20 + 2 + this.finished.length * (28 + 2);
     const hint = () => div().flex_none().w(18).flex().justify_center().text_size(12).text_color(t.muted).tooltip("Press Enter to remove").child("↵");
-    return v_flex().gap(2)
-      .child(h_flex().gap(6).items_center().px(6).h(20)
-        .child(div().font_semibold().child("Worktrees to clean up")).child(pill(String(this.finished.length), t.dim, t)))
-      .children(this.finished.map((w, i) => {
+    return [h_flex().gap(6).items_center().px(6).h(20)
+        .child(div().font_semibold().child("Worktrees to clean up")).child(pill(String(this.finished.length), t.dim, t)),
+      ...this.finished.map((w, i) => {
         const selected = this.kbd && this.selKey === cleanKey(w);
-        return h_flex().id(`gp-clean-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
+        return this.keyed(cleanKey(w), h_flex().id(`gp-clean-${i}`).gap(8).items_center().px(6).py(4).rounded(5).cursor_pointer()
           .when(this.kbd && this.top, (e) => e.child(selected ? hint() : div().flex_none().w(18)))
           .hover((s) => s.bg(t.hover))
           .when(selected, (e) => e.bg(t.selected))
@@ -1010,8 +1017,8 @@ export default class GithubPrs extends View {
           .child(div().flex_none().text_size(11).text_color(t.dim).child(w.label))
           .child(div().flex_1())
           .child(div().flex_none().px(5).rounded(4).bg(t.raised).text_size(10).text_color(t.ansi3 ?? t.done).child(w.state.toLowerCase()))
-          .when(this.kbd && !this.top, (e) => e.child(selected ? hint() : div().flex_none().w(18)));
-      }));
+          .when(this.kbd && !this.top, (e) => e.child(selected ? hint() : div().flex_none().w(18))));
+      })];
   }
 
   // The search box, in the header's free space (24 px, the header's height, so LIST_TOP still holds).
@@ -1040,7 +1047,7 @@ export default class GithubPrs extends View {
         if (!this.kbd) { this.kbd = true; this.selKey ??= this.flat()[0]?.key ?? null; }
         this.handle.focus(); cx.notify();
       });
-    this.partOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
+    this.partOf.clear(); this.keyOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
     const head = h_flex().gap(8).items_center().px(2)
       .child(this.searchBox(t))
       .when(!!this.latest, (e) => e.child(div().id("gp-update").px(8).h(24).flex().items_center().rounded(5).border(1).border_color(t.accent).text_color(t.accent)
@@ -1061,7 +1068,8 @@ export default class GithubPrs extends View {
       const parts = [];
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
-      const add = (node, n, keys = []) => { if (parts.length) parts.push(rule(t)); keys.forEach((k) => this.partOf.set(k, parts.length)); parts.push(node); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
+      // Sections go into the list flat, so scroll_to_item can reveal a row, not only its section. Gap 2 + rule margins 8 = SECTION_GAP.
+      const add = (nodes, n) => { if (parts.length) parts.push(rule(t).my(8)); parts.push(...nodes); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
       const turn = (p) => p.focus.turn.step ? [{ text: p.focus.turn.step, fix: p.focus.turn.fix, color: p.focus.turn.go ? (t.ansi2 ?? t.done) : p.focus.turn.group === "wait" || p.focus.turn.quiet ? t.dim : (t.ansi1 ?? t.blocked) }] : [];
       const mineTags = (p) => p.focus?.turn ? turn(p) : [ // the next step says what "CI failing" or "ready to merge" said
         ...p.reasons.map((text) => ({ text, color: t.ansi1 ?? t.blocked })),
@@ -1072,16 +1080,17 @@ export default class GithubPrs extends View {
             : []),
       ];
       const empty = !narrowed ? "Nothing waiting" : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all.";
-      if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length, this.finished.map(cleanKey));
-      if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review), d.review.map((p) => p.url));
+      if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length);
+      if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review));
       const mineExtra = { fix: d.fix, ready: d.ready, answer: d.answer, folded: d.folded, grouped: d.grouped };
       const turnHeads = d.grouped ? new Set(d.mine.map((p) => p.focus?.turn.group)).size + (d.folded ? 1 : 0) : 0;
-      if (!narrowed || d.mine.length || ["mine", "fix", "ready", "answer"].includes(this.only)) add(this.section("My PRs", d.mine, "mine", mineTags, t, mineExtra, empty), rowsOf(d.mine) + turnHeads * 0.45, d.mine.map((p) => p.url)); // a turn heading is ~20 px of a 46 px row
-      if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other), d.other.map((p) => p.url));
-      if (!d.review.length && !d.mine.length && !d.other.length && (!narrowed || !this.only)) parts.unshift(div().px(6).text_color(t.dim).truncate()
+      if (!narrowed || d.mine.length || ["mine", "fix", "ready", "answer"].includes(this.only)) add(this.section("My PRs", d.mine, "mine", mineTags, t, mineExtra, empty), rowsOf(d.mine) + turnHeads * 0.45); // a turn heading is ~20 px of a 46 px row
+      if (!narrowed || d.other.length || this.only === "other") add(this.section("Also involving me", d.other, "other", () => [], t, null, empty), rowsOf(d.other));
+      if (!d.review.length && !d.mine.length && !d.other.length && (!narrowed || !this.only)) parts.unshift(div().px(6).mb(8).text_color(t.dim).truncate()
         .child(!narrowed ? `No open PRs for ${this.login()}.` : empty));
+      parts.forEach((node, i) => { const k = this.keyOf.get(node); if (k) this.partOf.set(k, i); });
       const h = heights.reduce((a, b) => a + b, 0) + Math.max(0, heights.length - 1) * SECTION_GAP;
-      body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(10).h(Math.min(MAX_LIST_H, Math.max(HEAD_H, h))).overflow_y_scrollbar().children(parts)); // HEAD_H: room for the no-match line
+      body.child(v_flex().id("gp-list").track_scroll(this.scroll).w_full().gap(2).h(Math.min(MAX_LIST_H, Math.max(HEAD_H, h))).overflow_y_scrollbar().children(parts)); // HEAD_H: room for the no-match line
     } else {
       body.child(div().text_color(t.dim).child(this.error ?? "Loading…"));
     }
@@ -1204,7 +1213,8 @@ export default class GithubPrs extends View {
   initMenu(cx) {
     this.menu = true;
     this.at = 0; this.atId = null; // highlighted row, for the arrow keys, and its id (syncAt)
-    this.adding = null; this.people = new Map(); // the add-a-reviewer field and its suggestions, as in the bar
+    this.adding = props().adding ? "" : null; this.people = new Map(); // the add-a-reviewer field and its suggestions, as in the bar
+    if (props().adding) this.loadPeople(props().pr.repo, cx);
     this.avatars = new Set(props().avatars ?? []); // the reviewers whose picture the bar has on disk
     this.agents = shared(KNOWN_AGENTS)?.[""] ?? []; // Herdr's last list, shown at once
     cx.timer.every(500, () => setShared(KEY_BEAT, Date.now()));
@@ -1236,7 +1246,8 @@ export default class GithubPrs extends View {
     };
     const browser = () => { close(); setShared(KEY_REQ, { at: Date.now(), pr, browser: true }); };
     const fix = (kind) => { close(); setShared(KEY_REQ, { at: Date.now(), pr, fix: kind }); };
-    const rows = this.menuRows(pr, agents, t, open, browser, fix);
+    const review = this.reviewersOf(pr) ? () => { close(); setShared(KEY_REQ, { at: Date.now(), pr, addReviewer: true }); } : null;
+    const rows = this.menuRows(pr, agents, t, open, browser, fix, review);
     const back = props().top ? "right" : "left"; // the arrow toward the card
     return v_flex().min_h(0).w_full().h(menuHeight(rows.length)).bg(t.popover).p(5).text_size(12.8)
       .id("gp-menu").track_focus(this.handle)
@@ -1275,6 +1286,10 @@ export default class GithubPrs extends View {
     if (req && req.at !== this.seenReq && (req.reviewer || req.undo)) {
       this.seenReq = req.at; // a reviewer change from the popup: the popup stays open, so the card does too
       cx.spawn(async (cx) => (req.undo ? this.undoReviewer(req.undo, cx) : this.askReviewer(req.pr, req.reviewer.op, req.reviewer.login, cx)));
+    } else if (req && req.at !== this.seenReq && req.addReviewer) {
+      this.seenReq = req.at; // the row menu's "Add a reviewer": the reviewer popup where the menu was, its add field open
+      const a = this.menuAt ?? { cardLeft: this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN, rowY: (this.vh || 800) - 60, rowH: 28 };
+      this.openRevPopup(req.pr, a.cardLeft + PANEL_W, a.rowY, a.rowH, true);
     } else if (req && req.at !== this.seenReq) {
       this.seenReq = req.at;
       this.pinMenu = false;
