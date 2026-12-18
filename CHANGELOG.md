@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.3 - 2026-12-18
+
+- **Arrows scroll to the row:** moving the selection with the arrow keys now scrolls the list to the selected row.
+  Before, it only scrolled to the row's section, so in a long **My PRs** the selection went off the bottom.
+- **Add a reviewer from the row menu:** Enter on a row, then **Add a reviewer** (or `a`), opens the reviewers panel
+  with its login field open, ready to type.
+- The card always opens on the list: a reviewers panel or row menu left open no longer comes back on the next open.
+
 ## v0.2.2 - 2026-12-11
 
 - **Needs you, at a glance:** on the chip, `review`, `your move` and `to fix` sit on a tinted badge while above

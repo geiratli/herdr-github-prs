@@ -133,8 +133,8 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 
 Click a row's avatars or its dashed `+ Reviewer`, or press Shift+Enter on a selected row. The reviewers open in their
 own panel beside the card, where the click menu opens (top bar: left of the card; bottom bar: right of it). The click
-menu itself keeps browser, terminal, the row's fix when it has one (`r` Resolve conflicts, `u` Update branch), and
-agents.
+menu itself keeps browser, terminal, the row's fix when it has one (`r` Resolve conflicts, `u` Update branch),
+**Add a reviewer** (`a`: the reviewer panel with its login field open), and agents.
 
 - **↻ Ask again** someone whose review is in (approved, changes asked, commented): GitHub asks them to look again.
 - **× Remove** a request still open. A review already given stays: GitHub can't take it back.
