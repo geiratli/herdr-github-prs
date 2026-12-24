@@ -6,7 +6,7 @@
 // The same mod is also the click menu: opened as a popup, `props().pr` is set and it draws that.
 // And the repo → branch picker (GitHub Desktop style): opened as a dialog, `props().picker` is set (lib/picker.js).
 import { View, div, svg, image } from "gpui-kit";
-import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
+import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, TextView, h_flex, v_flex } from "gpui-base";
 import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes, notify, settings } from "herdr";
 import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, KEY_WORKTREES, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
@@ -15,7 +15,7 @@ import { ticketsOf } from "./lib/jira.js";
 import { Picker } from "./lib/picker.js";
 import { fuzzy, spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, startKey, typed } from "./lib/search.js";
-import { chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveAgent, resolveTask, withFocus } from "./lib/focus.js";
+import { ago, chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveAgent, resolveTask, withFocus } from "./lib/focus.js";
 import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
 import { KEY_BRANCH_REQ, agentIn, listRepos, openBranch, pullCheckout, shipTicket, ships, showCheckout, shownCheckout, tidyShips } from "./lib/branches.js";
 import { AGENT, reposFor } from "./lib/ship.js";
@@ -27,7 +27,8 @@ const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
 const KEY_BEAT = `${MOD}.menu-beat`;
 const KNOWN_AGENTS = "new-menu.agents"; // what Herdr's own new-tab menu last found, per machine ("" = this one)
-const REPOS_SHOWN = 8; // in a ticket's menu; typing filters the rest
+const REPOS_SHOWN = 8; // in a ticket's ship menu; typing filters the rest
+const TICKET_W = 620, SCROLL_STEP = 48; // px: an open ticket, and what ↑ and ↓ scroll it by
 const EVERY_CHOICES = [1, 3, 5, 10, 30]; // minutes between fetches, as offered in settings
 const COOLDOWN = 15 * 1000;    // ms, manual refresh
 const PANEL_W = 600;
@@ -116,7 +117,10 @@ export default class GithubPrs extends View {
     this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix", "ready", "answer" or "other"; also emptied on close
     this.foldDrafts = true; // My PRs grouped by turn: the Drafts group starts folded; a click on its heading opens it
     this.cleaning = new Set(); // worktree paths currently being removed (avoids double-triggering)
-    this.ticket = null;    // the Jira ticket whose menu is drawn on the board: { t, agent, repos, query }, `agent` once picked
+    this.ticket = null;    // the Jira ticket open over the board: { t, card, story, menu, agent, repos, query }. `story`: the ticket whose
+                           // sub-task it is; `menu`: its ship menu shows instead of the text; `agent` once picked
+    this.texts = new Map(); // ticket key → { at, data, error, busy }: what helpers/jira.py issue printed
+    this.textScroll = ScrollHandle.new(); this.textH = 0;
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
     this.atId = null;      // and its id, so the highlight follows the row when the list changes (syncAt)
@@ -356,51 +360,158 @@ export default class GithubPrs extends View {
 
   sideBacks() { return this.isBoard() ? ["left", "right", "escape"] : ["right", "escape"]; } // the keys that leave a menu drawn in the card
 
-  // ---------- a ticket's menu ----------
+  // ---------- a ticket, open over the board ----------
 
-  // Open it, go to the agent already on it, or ship it: pick an agent, then the repo. A story ships one sub-task at a time.
-  ticketFor(t, cx) {
-    this.menuPr = null; this.revPr = null; this.at = 0;
-    this.ticket = { t, card: this.selKey, agent: null, repos: null, query: "" };
+  // Its text, sub-tasks and latest comments, with Ship at the bottom: pick an agent, then the repo. A story ships one sub-task at a time.
+  ticketFor(t, cx, story = null) {
+    this.menuPr = null; this.revPr = null; this.at = 0; this.textH = 0;
+    this.ticket = { t, card: this.selKey, story, menu: false, agent: null, repos: null, query: "" };
+    this.textScroll.scroll_to_item(0);
     knownAgents().then((a) => { this.agents = a; cx.notify(); }).catch(() => {});
+    this.loadText(t, cx);
     cx.notify();
   }
 
-  ticketRows(t) {
-    const k = this.ticket;
-    const glyph = (g) => div().w(14).text_color(t.foreground).child(g);
-    if (k.agent) return fuzzy(k.repos ?? [], k.query, (r) => r.name).slice(0, REPOS_SHOWN)
-      .map((r) => ({ id: `gp-repo-${r.path}`, icon: svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.muted), name: r.name, hint: "", run: (cx) => this.ship(r, cx) }));
-    const at = ships()[k.t.key]?.path;
-    const open = { id: "gp-ticket-open", icon: glyph("\u2197"), name: "Open in Jira", hint: "b", run: (cx) => { exec("open", [k.t.url]).catch(() => {}); this.closeKeyboard(cx); } };
-    if (at) return [{ id: "gp-ticket-go", icon: glyph("\u2192"), name: agentIn(at) ? "Go to its agent" : "Open its checkout", hint: "g", run: (cx) => { this.closeKeyboard(cx); showCheckout(at); } }, open];
-    if (k.t.left?.length) return [open, ...k.t.left.map((s) => ({ id: `gp-sub-${s.key}`, group: true, icon: glyph(ships()[s.key] ? "\u2192" : "\u00b7"), name: s.title, hint: "",
-      run: (cx) => { this.ticket = { ...k, t: { ...s, url: k.t.url.replace(k.t.key, s.key) } }; this.at = 0; cx.notify(); } }))];
-    return [open, ...this.agents.filter((a) => a.installed).map((a, i) => ({ id: `gp-ship-${a.key}`, group: true, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "",
-      run: (cx) => this.shipWith(a, cx) }))];
+  loadText(t, cx) {
+    const had = this.texts.get(t.key);
+    if (had?.busy || (had?.data && Date.now() - had.at < 60000)) return;
+    this.texts.set(t.key, { ...had, busy: true });
+    cx.spawn(async (cx) => {
+      let got;
+      try { got = { at: Date.now(), data: JSON.parse(await this.jira(["issue", t.url], 60000)) }; }
+      catch (e) { got = { ...had, error: `${e?.message ?? e}${e?.ended ? ". Connect again in \u2699" : ""}` }; } // an older text stays
+      this.texts.set(t.key, got);
+      cx.notify();
+    });
   }
 
-  ticketChildren(rows, t) {
+  subTicket(s) { // a story's sub-task as a ticket of its own
+    const { t } = this.ticket;
+    return { ...s, url: t.url.replace(/[^/]+$/, s.key), subs: [], left: [] };
+  }
+
+  openInJira(cx) { exec("open", [this.ticket.t.url]).catch(() => {}); this.closeKeyboard(cx); }
+
+  // The bottom's main button, and Enter: the agent already on it, else the ship menu.
+  ticketGo(cx) {
+    const at = ships()[this.ticket.t.key]?.path;
+    if (at) { this.closeKeyboard(cx); return showCheckout(at); }
+    this.ticket.menu = true; this.at = 0;
+    cx.notify();
+  }
+
+  // One step out: the repos, the agents, the sub-task, the ticket.
+  ticketBack(cx) {
     const k = this.ticket;
-    const row = (r, i) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected));
+    if (k.agent) { k.agent = null; k.query = ""; this.at = 0; }
+    else if (k.menu) k.menu = false;
+    else if (k.story) return this.ticketFor(k.story, cx);
+    else this.ticket = null;
+    cx.notify();
+  }
+
+  // The ship menu's rows: the repos once an agent is picked, a story's sub-tasks that are left, or the agents.
+  ticketRows(t) {
+    const k = this.ticket;
+    if (k.agent) return fuzzy(k.repos ?? [], k.query, (r) => r.name).slice(0, REPOS_SHOWN)
+      .map((r) => ({ id: `gp-repo-${r.path}`, icon: svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.muted), name: r.name, hint: "", run: (cx) => this.ship(r, cx) }));
+    if (k.t.left?.length) return k.t.left.map((s) => ({ id: `gp-sub-${s.key}`, icon: div().w(14).text_color(t.foreground).child(ships()[s.key] ? "\u2192" : "\u00b7"), name: s.title, hint: s.key,
+      run: (cx) => { this.ticketFor(this.subTicket(s), cx, k.t); if (!ships()[s.key]) this.ticketGo(cx); } }));
+    return this.agents.filter((a) => a.installed).map((a, i) => ({ id: `gp-ship-${a.key}`, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "",
+      run: (cx) => this.shipWith(a, cx) }));
+  }
+
+  ticketMenu(t) {
+    const k = this.ticket;
+    const rows = this.ticketRows(t);
     const dim = (text) => div().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(text);
-    const n = k.agent ? 0 : rows.filter((r) => !r.group).length;
-    const heading = k.agent ? (k.query ? `Repo: ${k.query}` : "In which repo? Type to filter") : k.t.left?.length ? "Ship a sub-task" : "Ship it with";
-    return [dim(`${k.t.key} \u00b7 ${k.t.title}`), ...rows.slice(0, n).map(row),
-      ...(k.agent || rows.length > n ? [dim(heading)] : []),
-      ...(k.agent && !rows.length ? [dim(!k.repos ? "Looking for your repos\u2026" : "No repo matches. Git folders are set in \u2699")] : []),
-      v_flex().id("gp-ticket-rows").flex_1().min_h(0).overflow_y_scrollbar().children(rows.slice(n).map((r, i) => row(r, i + n)))];
+    return v_flex().id("gp-ticket-rows").flex_1().min_h(0).overflow_y_scroll()
+      .child(dim(k.agent ? (k.query ? `Repo: ${k.query}` : `Ship with ${k.agent.name}, in which repo? Type to filter`) : k.t.left?.length ? "Ship a sub-task" : "Ship it with"))
+      .when(!!k.agent && !rows.length, (e) => e.child(dim(!k.repos ? "Looking for your repos\u2026" : "No repo matches. Git folders are set in \u2699")))
+      .children(rows.map((r, i) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected))));
+  }
+
+  // The text, sub-tasks and comments. The markers are what \u2191 and \u2193 scroll to: a handle can only reveal a child.
+  ticketText(t) {
+    const { t: k } = this.ticket;
+    const { data, error, at } = this.texts.get(k.key) ?? {};
+    const dim = (text) => div().text_size(11.5).text_color(t.dim).whitespace_normal().child(text);
+    const head = (text) => div().pt(10).text_size(11).font_semibold().text_color(t.dim).child(text);
+    const rich = (id, x) => (x.html ? TextView.html(id, x.text) : TextView.markdown(id, x.text).raw_html(false))
+      .on_link_click((url) => { if (/^(https?|mailto):/i.test(url)) exec("open", [url]).catch(() => {}); });
+    const open = new Set((k.left ?? []).map((s) => s.key));
+    const body = v_flex().w_full().px(9).pb(12).gap(6).on_size_change((sz, cx) => { const h = sz.height / this.zoom(); if (Math.abs(h - this.textH) > 1) { this.textH = h; cx?.notify(); } })
+      .when(!!error, (e) => e.child(dim(`Couldn't read the ticket: ${error}`).text_color(t.ansi1 ?? t.blocked)))
+      .when(!data && !error, (e) => e.child(dim("Reading the ticket\u2026")))
+      .when(!!data, (e) => e.child(data.text.trim() ? rich(`gp-text-${k.key}-${at}`, data) : dim("No description.")))
+      .when(k.subs.length > 0, (e) => e.child(head(`Sub-tasks \u00b7 ${k.done ?? 0} of ${k.subs.length} done`)).children(k.subs.map((s) =>
+        h_flex().id(`gp-ticket-sub-${s.key}`).mx(-6).px(6).py(3).gap(8).items_center().rounded(5).cursor_pointer().hover((h) => h.bg(t.hover))
+          .on_click((_e, cx) => this.ticketFor(this.subTicket(s), cx, k))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(s.key)).child(div().flex_1().min_w(0).truncate().child(s.title))
+          .children(this.agentPill(ships()[s.key]?.path, t))
+          .child(pill(s.category === "done" || open.has(s.key) ? s.status : "In PR", s.category === "done" ? t.done : t.dim, t)))))
+      .when(!!data?.comments.length, (e) => e.child(head(data.total > data.comments.length ? `Latest ${data.comments.length} of ${data.total} comments` : "Comments, newest first"))
+        .children(data.comments.map((c, i) => v_flex().gap(2).pt(i ? 6 : 0)
+          .child(h_flex().gap(6).text_size(11).child(div().font_semibold().child(c.by)).child(div().text_color(t.dim).child(`${ago(c.at)} ago`)))
+          .child(rich(`gp-comment-${k.key}-${at}-${i}`, c)))));
+    return div().id("gp-ticket-text").relative().track_scroll(this.textScroll).flex_1().min_h(0).overflow_y_scroll().child(body)
+      .children(Array.from({ length: Math.floor(this.textH / SCROLL_STEP) }, (_, i) => div().absolute().left(0).top(i * SCROLL_STEP).w(1).h(1)));
+  }
+
+  scrollText(steps) {
+    const y = this.textScroll.offset().y, h = this.textScroll.viewport_size().height;
+    const last = Math.floor(this.textH / SCROLL_STEP);
+    const to = steps > 0 ? Math.floor((y + h) / SCROLL_STEP) + steps : Math.ceil(y / SCROLL_STEP) + steps;
+    this.textScroll.scroll_to_item(1 + Math.max(0, Math.min(last - 1, to))); // 1: the text itself is the first child
+  }
+
+  ticketPanel(t) {
+    const k = this.ticket;
+    const { data } = this.texts.get(k.t.key) ?? {};
+    const who = data ? data.assignee || "Unassigned" : k.t.assigned === false ? "Unassigned" : "";
+    const at = ships()[k.t.key]?.path;
+    const story = k.t.left?.length > 0;
+    const button = (id, text, hint, go, main) => h_flex().id(id).flex_none().h(26).px(9).gap(8).items_center().rounded(6).border(1).cursor_pointer()
+      .border_color(main ? t.accent : t.border).text_color(main ? t.accent : t.foreground).hover((s) => s.bg(t.hover)).on_click((_e, cx) => go(cx))
+      .child(text).child(div().text_size(11).text_color(t.dim).child(hint));
+    return [
+      h_flex().flex_none().px(9).pt(6).gap(8).items_center().text_size(11).text_color(t.dim)
+        .when(!!k.story, (e) => e.child(div().id("gp-ticket-story").cursor_pointer().text_color(t.accent).child(`\u2039 ${k.story.key}`).on_click((_e, cx) => this.ticketFor(k.story, cx))))
+        .child(k.t.key).child(k.t.type).child(pill(k.t.status, t.dim, t)).child(div().min_w(0).truncate().child(who)).children(this.agentPill(at, t)),
+      div().flex_none().px(9).pb(4).text_size(14.5).font_semibold().whitespace_normal().child(k.t.title),
+      rule(t),
+      k.menu ? this.ticketMenu(t) : this.ticketText(t),
+      rule(t),
+      h_flex().flex_none().px(5).py(3).gap(6).items_center()
+        .child(k.menu ? button("gp-ticket-back", "Back", "esc", (cx) => this.ticketBack(cx))
+          : button("gp-ticket-go", at ? (agentIn(at) ? "Go to its agent" : "Open its checkout") : story ? "Ship a sub-task\u2026" : "Ship it with\u2026", "\u21b5", (cx) => this.ticketGo(cx), true))
+        .when(!k.menu, (e) => e.child(button("gp-ticket-open", "Open in Jira", "b", (cx) => this.openInJira(cx))))
+        .child(div().flex_1())
+        .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(k.menu ? "\u2191\u2193 choose" : "\u2191\u2193 scroll \u00b7 \u2190\u2192 other tickets \u00b7 esc back")),
+    ];
   }
 
   ticketKey(e, cx) {
     const k = this.ticket;
+    if (!k.menu) {
+      const steps = { down: 1, up: -1, pagedown: 8, pageup: -8, space: 8 }[e.key];
+      if (steps) this.scrollText(steps);
+      else if (e.key === "enter") return this.ticketGo(cx);
+      else if (e.key === "b") return this.openInJira(cx);
+      else if (e.key === "escape") return this.ticketBack(cx);
+      else if (e.key === "left" || e.key === "right") {
+        const list = this.flat().filter((x) => x.kind === "ticket");
+        const to = list[list.findIndex((x) => x.key === k.card) + (e.key === "right" ? 1 : -1)];
+        if (to) { this.selKey = to.key; this.reveal(); return this.ticketFor(to.item, cx); }
+      }
+      return cx.notify();
+    }
     const rows = this.ticketRows(theme());
     const text = k.agent ? typed(k.query, e) : null;
     if (e.key === "down" || e.key === "up") { if (rows.length) this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length; }
     else if (e.key === "enter") return rows[this.at]?.run(cx);
     else if (text !== null) { k.query = text; this.at = 0; }
-    else if (k.agent && e.key === "escape") { k.agent = null; k.query = ""; this.at = 0; } // back to the agents
-    else if (this.sideBacks().includes(e.key)) this.ticket = null;
+    else if (this.sideBacks().includes(e.key)) return this.ticketBack(cx);
     else { const r = rows.find((x) => x.hint && x.hint === e.key); if (r) return r.run(cx); }
     cx.notify();
   }
@@ -528,7 +639,7 @@ export default class GithubPrs extends View {
 
   // helpers/jira.py, which holds the sign-in. → what it printed; a failure throws its one line, `ended` when signed out.
   async jira(command, timeout) {
-    const r = await exec("python3", [`${appHome()}/mods/${MOD}/helpers/jira.py`, command], { timeout });
+    const r = await exec("python3", [`${appHome()}/mods/${MOD}/helpers/jira.py`, ...[].concat(command)], { timeout });
     if (r.code !== 0) throw Object.assign(new Error((r.stderr || "Jira failed").trim().split("\n").pop()), { ended: r.code === 3 });
     return r.stdout;
   }
@@ -892,9 +1003,8 @@ export default class GithubPrs extends View {
       return { key: this.menuPr.url, h, el: box("gp-inline-menu", h, this.menuChildren(this.menuPr, rows, t)) };
     }
     if (this.ticket) {
-      const rows = this.ticketRows(t);
-      const h = menuHeight(this.ticket.agent ? REPOS_SHOWN : rows.length); // one height while the repo filter is typed
-      return { key: this.ticket.card, h, el: box("gp-ticket-menu", h, this.ticketChildren(rows, t)) };
+      const h = (this.cardH ? this.cardH / this.zoom() : BOARD_H) - 16;
+      return { key: this.ticket.card, h, w: Math.min(TICKET_W, this.boardW() - COL_W - 40), el: box("gp-ticket", h, this.ticketPanel(t)).gap(6) };
     }
     const rev = this.revPr && this.revMenu(this.revPr);
     if (!rev) return null;
@@ -1266,7 +1376,7 @@ export default class GithubPrs extends View {
       .when(!!p.focus, (e) => e.child(this.focusChips(p, withPending(p.focus.reviewers, this.pending, p.url), t).w_full()));
   }
 
-  // A Jira ticket with no PR yet: a press or Enter opens its menu. With an agent on it (or on a sub-task), the card says how that goes.
+  // A Jira ticket with no PR yet: a press or Enter opens it over the board. With an agent on it (or on a sub-task), the card says how that goes.
   ticketCard({ key, item: k }, t) {
     const parts = [k.subs.length && `${k.subs.length} sub-task${k.subs.length === 1 ? "" : "s"}`, k.inPr && `${k.inPr} in PR`, k.done && `${k.done} done`].filter(Boolean);
     return this.boardCard(key, t).tooltip(`${k.title}\n${k.key}${k.subs.map((s) => `\n${s.category === "done" ? "✓" : "·"} ${s.title}`).join("")}`)
@@ -1293,18 +1403,19 @@ export default class GithubPrs extends View {
       .child(h_flex().child(pill(w.state.toLowerCase(), t.ansi3 ?? t.done, t)));
   }
 
-  // The row menu or reviewer panel over the board: right of its PR's column, or left of it when there is no room.
+  // The row menu, reviewer panel or ticket over the board: right of its PR's column, or left of it when there is no room.
   placeSide(cols, t) {
     const side = this.sideBox(t);
     if (!side) return null;
+    const w = side.w ?? MENU_W;
     const at = Math.max(0, cols.findIndex((c) => c.items.some((x) => x.key === side.key)));
     const before = cols[at].items.slice(0, Math.max(0, cols[at].items.findIndex((x) => x.key === side.key)));
     const left = 11 + cols.slice(0, at).reduce((x, c) => x + c.w + COL_GAP, 0) - this.scroll.offset().x; // 11: the card's padding and border
     const right = left + cols[at].w + 4;
-    const x = right + MENU_W + 8 <= this.boardW() ? right : left - MENU_W - 4;
+    const x = right + w + 8 <= this.boardW() ? right : left - w - 4;
     const y = LIST_TOP + COL_HEAD + before.reduce((n, i) => n + (this.sizes.get(`card:${i.key}`) ?? CARD_H) + 4, 0) - this.colScroll[cols[at].id].offset().y;
     const max = this.cardH ? this.cardH / this.zoom() - side.h - 8 : y;
-    return side.el.absolute().left(Math.max(8, x)).top(Math.max(8, Math.min(y, max))).w(MENU_W)
+    return side.el.absolute().left(Math.max(8, x)).top(Math.max(8, Math.min(y, max))).w(w)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()); // not a press on the cards under it
   }
 

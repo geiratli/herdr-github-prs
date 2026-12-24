@@ -5,7 +5,9 @@
 - **Jira tickets on the board:** connect Jira in ⚙ and two columns lead the board, **To do** and **In progress**: your
   tickets that aren't done, and the ones you created that nobody is assigned to. A ticket leaves once a listed PR names
   its key in the title or branch, as the PR's card takes over.
-- **Ship a ticket:** click a ticket (or Enter), pick an agent and a repo. It gets a fresh branch and worktree and starts
+- **Read a ticket on the board:** click it (or Enter) to see its description, sub-tasks and latest comments over the board.
+  `←` `→` go through the other tickets, `b` opens it in Jira.
+- **Ship a ticket:** from there, pick an agent and a repo. It gets a fresh branch and worktree and starts
   there: it shows you its plan and waits for your OK, does the work, opens a draft PR, and has a fresh agent review it and
   fixes what holds. You merge. ⚙ sets whether it waits for your OK, and which agent reviews.
 - **The agent's status** shows on the ticket's card, then on its PR's card, when the worktree was made by this mod.

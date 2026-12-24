@@ -130,7 +130,14 @@ The **Sort** setting orders the cards within a column. The card remembers whethe
 
 ⚙ → **Connect Jira…** opens your browser to sign in to Atlassian. From then on the board also shows the Jira tickets that
 aren't done and are assigned to you, or that you created and nobody is assigned to (those wait in **To do**, marked
-`Unassigned`). A click or Enter opens a ticket's menu: open it in Jira (`b`), or ship it.
+`Unassigned`). A click or Enter opens a ticket over the board.
+
+![A ticket open over the board: its description, with Ship and Open in Jira below](preview-ticket.png)
+
+- **Read it there:** the description, the sub-tasks (click one to read it) and the five latest comments. Images are left out,
+  with a note where they were. The text is fetched when you open the ticket.
+- **Keys:** `↑` `↓` scroll (`Space` and `Page Up`/`Page Down` further), `←` `→` go to the other tickets, `Enter` ships it, `b`
+  opens it in Jira, `Esc` goes back.
 
 - **A ticket leaves when its PR arrives:** a listed PR that has the ticket's key in its title or branch (`[ACME-12] …`,
   `acme-12-fix-login`) takes over.
@@ -141,9 +148,9 @@ aren't done and are assigned to you, or that you created and nobody is assigned 
 
 ### Ship a ticket
 
-<img src="preview-ship.png" width="480" alt="A ticket's menu on the board: open it in Jira, or ship it with an agent">
+<img src="preview-ship.png" width="480" alt="Picking the agent that ships a ticket">
 
-Pick an agent in the ticket's menu, then the repo (the one the ticket's title names comes first; type to filter). The mod
+Press **Ship it with…** on an open ticket (or Enter), pick an agent, then the repo (the one the ticket's title names comes first; type to filter). The mod
 fetches origin, makes a new branch (`ACME-12-fix-login`) from its default branch in a new worktree, opens it as a space and
 starts the agent there with this task:
 
@@ -154,7 +161,7 @@ starts the agent there with this task:
 4. Report what was found, fixed and not tested. You review and merge; it is told never to merge.
 
 The card shows how the agent is doing (`Agent working`, `Agent needs you`, `Agent finished`, `Agent waiting`), first on the
-ticket and then on its PR. The menu of a shipped ticket goes to its agent. A story ships one sub-task at a time. An existing
+ticket and then on its PR. A shipped ticket's button, and Enter, go to its agent. A story ships one sub-task at a time. An existing
 branch is never reused: Ship stops and says so. The steps are instructions to the agent, not limits the mod can enforce; what
 it may run is up to the agent's own permission settings.
 
@@ -238,7 +245,7 @@ Community mod managers flag mods that run programs, so, plainly:
   `gh auth status`, and one `gh pr view` per worktree it created whose PR is no longer listed. The first time the
   add-reviewer field opens for a repo, one more call lists who can review there.
 - **Jira, only once you connect it:** `helpers/jira.py` (needs `python3`) signs in through your browser and reads your
-  tickets from Atlassian's MCP server, `mcp.atlassian.com`, at every refresh. It asks for read access only and can't
+  tickets from Atlassian's MCP server, `mcp.atlassian.com`, at every refresh, and a ticket's text when you open it. It asks for read access only and can't
   change a ticket. The sign-in is the board's own, not your agent's, and is kept in the macOS Keychain under
   `herdr-github-prs-jira`. **Disconnect** deletes it from there; to also end it at Atlassian, remove the app under your
   account's connected apps. No AI model is involved.

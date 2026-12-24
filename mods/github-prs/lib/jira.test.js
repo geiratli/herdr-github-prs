@@ -1,4 +1,6 @@
 // Run: node lib/jira.test.js
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert";
 import { ticketsOf } from "./jira.js";
 import { columnsOf } from "./board.js";
@@ -31,4 +33,13 @@ const keys = (d) => columnsOf(d, []).flatMap((c) => c.items.map((x) => `${c.id} 
 assert.deepEqual(keys(data), ["todo ticket:ACME-1", "doing ticket:ACME-20"]);
 assert.deepEqual(keys(narrow(data, "sub 22")), ["doing ticket:ACME-20"]);
 assert.deepEqual(keys({ review: [], mine: [], other: [] }), []);
+// helpers/jira.py: a ticket's text keeps its formatting, and nothing in it can load or run anything.
+const clean = (body, form) => JSON.parse(execFileSync("python3", ["-B", "-c",
+  "import sys, json; sys.path.insert(0, sys.argv[1]); import jira; print(json.dumps(jira.text(sys.argv[2], sys.argv[3])))",
+  fileURLToPath(new URL("../helpers", import.meta.url)), body, form], { encoding: "utf8" })).text;
+const IMAGE = "[Image: open the ticket in Jira to see it]";
+assert.equal(clean('<p onclick="x()">Hi <span data-type="mention">@bob</span>, 1 &lt; 2<script>bad()</script></p><iframe src="https://x.example"></iframe>', "html"), "<p>Hi @bob, 1 &lt; 2</p>");
+assert.equal(clean('<a href="https://a.example/?x=1&amp;y=2" style="z">l</a>', "html"), '<a href="https://a.example/?x=1&amp;y=2">l</a>');
+assert.equal(clean('<figure data-type="media"><img src="https://x.example/a.png"></figure><img src="https://x.example/b.png">', "html"), `<p>${IMAGE}</p>${IMAGE}`);
+assert.equal(clean("see ![shot](https://x.example/a.png) <cup>", "markdown"), "see \\[Image: open the ticket in Jira to see it\\] <cup>");
 console.log("ok");

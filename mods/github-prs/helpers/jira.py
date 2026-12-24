@@ -3,13 +3,14 @@
 
   jira.py login    opens the browser once; the sign-in goes into the macOS Keychain
   jira.py issues   prints {"sites": [...], "issues": [...]}: not done, and yours or created by you with no assignee
+  jira.py issue <ticket url>   prints one ticket's text: {"assignee", "text", "html", "comments": [{"by", "at", "text", "html"}], "total"}
   jira.py logout   forgets the sign-in
 
 Asks for read access only. Tokens never reach the mod, a log, or another program's arguments.
 Exit codes: 3 = not signed in (or the sign-in ended), 1 = anything else, with one line on stderr.
 Python's standard library only, 3.9 and up.
 """
-import base64, fcntl, hashlib, http.server, json, os, secrets, subprocess, sys, tempfile, time
+import base64, contextlib, fcntl, hashlib, html, html.parser, http.server, json, os, re, secrets, subprocess, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 
 MCP = "https://mcp.atlassian.com/v2/mcp"
@@ -19,6 +20,7 @@ SERVICE = "herdr-github-prs-jira"
 CHUNK = 2500        # `security -i` cuts a line at 4096 bytes, so the sign-in is stored in pieces
 LOGIN_WAIT = 280    # seconds to finish in the browser; the mod waits 300
 PAGES = 5           # of 100 tickets
+COMMENTS = 5        # the latest ones, with a ticket's text
 JQL = ("statusCategory != Done AND (assignee = currentUser() OR (assignee IS EMPTY AND reporter = currentUser()))"
        " ORDER BY updated DESC")
 FIELDS = ["summary", "status", "issuetype", "parent", "subtasks", "assignee"]
@@ -135,7 +137,20 @@ def login():
                                                  "redirect_uri": back, "code_verifier": verifier, "resource": MCP})[0], auth)
 
 
+# One at a time: a refresh replaces the refresh token, so two at once would end the sign-in.
+@contextlib.contextmanager
+def alone():
+    with open(os.path.join(tempfile.gettempdir(), "herdr-github-prs-jira.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def signed_in():
+    with alone():
+        return fresh()
+
+
+def fresh():
     auth = load()
     if auth["expires"] < time.time() + 60:
         try:
@@ -208,16 +223,80 @@ def issues():
     print(json.dumps({"sites": [urllib.parse.urlparse(s["url"]).hostname for s in sites], "issues": out}))
 
 
+# ---------- one ticket's text ----------
+
+IMAGE = "[Image: open the ticket in Jira to see it]"
+KEEP = set("p br strong b em i u s del code pre h1 h2 h3 h4 h5 h6 ul ol li a blockquote hr table thead tbody tr th td".split())
+
+
+# Jira sends HTML where Markdown can't hold the text (mentions, panels, images). Only plain text tags pass, and only a
+# link's address of the attributes, so nothing in a ticket is fetched when the board shows it.
+class Clean(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.out, self.hidden, self.figure = [], 0, False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.hidden += 1
+        elif tag == "img":
+            if not self.figure:
+                self.out.append(IMAGE)
+        elif tag == "figure":  # an image or a file, with or without an <img> in it
+            self.figure = True
+            self.out.append(f"<p>{IMAGE}</p>")
+        elif tag in KEEP:
+            href = dict(attrs).get("href") if tag == "a" else None
+            self.out.append(f'<{tag} href="{html.escape(href)}">' if href else f"<{tag}>")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.hidden = max(0, self.hidden - 1)
+        elif tag == "figure":
+            self.figure = False
+        elif tag in KEEP and tag not in ("br", "hr"):
+            self.out.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.out.append(html.escape(data, quote=False))
+
+
+def text(body, form):
+    body = body or ""
+    if form != "html":
+        return {"html": False, "text": re.sub(r"!\[[^\]]*\](\([^)]*\)|\[[^\]]*\])", lambda _: IMAGE.replace("[", "\\[").replace("]", "\\]"), body)}
+    clean = Clean()
+    clean.feed(body)
+    clean.close()
+    return {"html": True, "text": "".join(clean.out)}
+
+
+def issue():
+    url = urllib.parse.urlparse(sys.argv[2] if len(sys.argv) > 2 else "")
+    key = url.path.rsplit("/", 1)[-1]
+    if not url.hostname or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-\d+", key):
+        raise RuntimeError("not a ticket's address")
+    mcp = Mcp(signed_in()["access"])
+    at = {"cloudId": url.hostname, "issueIdOrKey": key, "view": "full", "responseContentFormat": "markdown"}
+    i = mcp.tool("getJiraIssue", fields=["description", "assignee"], **at)
+    c = mcp.tool("listJiraIssueComments", orderBy="-created", maxResults=COMMENTS, **at)
+    f = i.get("fields") or {}
+    print(json.dumps({"assignee": (f.get("assignee") or {}).get("displayName") or "", **text(f.get("description"), i.get("appliedContentFormat")),
+                      "comments": [{"by": (x.get("author") or {}).get("displayName") or "", "at": x.get("created") or "", **text(x.get("body"), c.get("appliedContentFormat"))}
+                                   for x in c.get("comments") or []], "total": c.get("total") or 0}))
+
+
+def logout():
+    with alone():
+        forget()
+
+
 def main():
-    command = {"login": login, "issues": issues, "logout": forget}.get(sys.argv[1] if len(sys.argv) > 1 else "")
+    command = {"login": login, "issues": issues, "issue": issue, "logout": logout}.get(sys.argv[1] if len(sys.argv) > 1 else "")
     if not command:
         sys.exit(__doc__)
-    if command is login:  # not under the lock: it waits for a person
-        return login()
-    # One at a time: a refresh replaces the refresh token, so two at once would end the sign-in.
-    with open(os.path.join(tempfile.gettempdir(), "herdr-github-prs-jira.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        command()
+    command()
 
 
 if __name__ == "__main__":
