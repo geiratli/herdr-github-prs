@@ -1,6 +1,6 @@
 // Run: node lib/ship.test.js
 import assert from "node:assert";
-import { branchOf, reposFor, shipTask } from "./ship.js";
+import { branchOf, leadTask, reposFor, shipTask } from "./ship.js";
 import { ticketsOf } from "./jira.js";
 
 const t = (title, key = "ACME-12") => ({ key, title, url: `https://acme.example/browse/${key}` });
@@ -24,6 +24,15 @@ assert.ok(task().includes("draft PR into main"));
 assert.ok(!task().includes("GH_TOKEN"));
 assert.ok(task({ login: "bob" }).includes("gh auth token --user bob"));
 
+const lead = (extra) => leadTask({ ticket: t("Import\u001b[A it"), subs: [t("[web-app] Add a button", "ACME-13"), t("Something else", "ACME-14")], repos: [{ name: "api", path: "/r/api" }, { name: "web-app", path: "/r/web-app" }],
+  trees: "/w x", path: "/w x/stories/ACME-12", ask: true, builder: ["claude"], reviewer: ["codex", "--no-daemon"], login: "", ...extra });
+assert.ok(!/\p{C}/u.test(lead()));
+assert.ok(lead().includes('ACME-13 "[web-app] Add a button" (probably in web-app), branch ACME-13-add-a-button; ACME-14 "Something else", branch ACME-14-something-else.')); // no guess without a hint
+assert.ok(lead().includes("'/w x'/<checkout's folder name>/<branch>"));
+assert.ok(lead().includes("wait for my OK") && !lead({ ask: false }).includes("wait for my OK"));
+assert.ok(lead().includes('--cwd <worktree> codex --no-daemon "'));
+assert.ok(lead({ login: "bob" }).includes("gh auth token --user bob"));
+
 // A shipped ticket is in progress at once, a story when one of its sub-tasks was shipped, until the PR takes over.
 const issue = { ...t("Fix"), status: "To Do", category: "new", type: "Task", level: 0, assigned: false, parent: null, subs: [] };
 const stage = (i, prs, ships) => ticketsOf([i], prs, ships).map((x) => x.stage);
@@ -31,4 +40,9 @@ assert.deepEqual(stage(issue, [], {}), ["todo"]);
 assert.deepEqual(stage(issue, [], { "ACME-12": {} }), ["doing"]);
 assert.deepEqual(stage({ ...issue, assigned: true, subs: [{ key: "ACME-13", title: "", status: "", category: "new" }] }, [], { "ACME-13": {} }), ["doing"]);
 assert.deepEqual(stage(issue, [{ title: "[ACME-12] Fix" }], { "ACME-12": {} }), []);
+// With a lead on it, a ticket stays while the lead has reviews to run, even with every PR up.
+const parent = { ...issue, assigned: true, subs: [{ key: "ACME-13", title: "", status: "", category: "new" }] };
+const up = [{ title: "[ACME-13] Fix" }];
+assert.deepEqual(stage(parent, up, {}), []);
+assert.deepEqual(stage(parent, up, { "ACME-12": { lead: true, subs: {} } }), ["doing"]);
 console.log("ok");

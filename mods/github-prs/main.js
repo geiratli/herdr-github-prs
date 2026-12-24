@@ -17,7 +17,7 @@ import { fuzzy, spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, startKey, typed } from "./lib/search.js";
 import { ago, chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveAgent, resolveTask, withFocus } from "./lib/focus.js";
 import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
-import { KEY_BRANCH_REQ, agentIn, listRepos, openBranch, pullCheckout, shipTicket, ships, showCheckout, shownCheckout, tidyShips } from "./lib/branches.js";
+import { KEY_BRANCH_REQ, agentIn, listRepos, openBranch, pullCheckout, shipPath, shipStory, shipTicket, showCheckout, ships, shownCheckout, tidyShips } from "./lib/branches.js";
 import { AGENT, reposFor } from "./lib/ship.js";
 
 const MOD = "github-prs";
@@ -121,6 +121,7 @@ export default class GithubPrs extends View {
                            // sub-task it is; `menu`: its ship menu shows instead of the text; `agent` once picked
     this.texts = new Map(); // ticket key → { at, data, error, busy }: what helpers/jira.py issue printed
     this.textScroll = ScrollHandle.new(); this.textH = 0;
+    this.shipScroll = ScrollHandle.new(); // the ship menu
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
     this.atId = null;      // and its id, so the highlight follows the row when the list changes (syncAt)
@@ -362,7 +363,7 @@ export default class GithubPrs extends View {
 
   // ---------- a ticket, open over the board ----------
 
-  // Its text, sub-tasks and latest comments, with Ship at the bottom: pick an agent, then the repo. A story ships one sub-task at a time.
+  // Its text, sub-tasks and latest comments, with Ship at the bottom: pick an agent, then the repo. With sub-tasks, a lead agent takes them all, or you ship one.
   ticketFor(t, cx, story = null) {
     this.menuPr = null; this.revPr = null; this.at = 0; this.textH = 0;
     this.ticket = { t, card: this.selKey, story, menu: false, agent: null, repos: null, query: "" };
@@ -394,7 +395,7 @@ export default class GithubPrs extends View {
 
   // The bottom's main button, and Enter: the agent already on it, else the ship menu.
   ticketGo(cx) {
-    const at = ships()[this.ticket.t.key]?.path;
+    const at = shipPath(this.ticket.t.key);
     if (at) { this.closeKeyboard(cx); return showCheckout(at); }
     this.ticket.menu = true; this.at = 0;
     cx.notify();
@@ -410,25 +411,28 @@ export default class GithubPrs extends View {
     cx.notify();
   }
 
-  // The ship menu's rows: the repos once an agent is picked, a story's sub-tasks that are left, or the agents.
+  // The ship menu's rows: the repos once an agent is picked, else the agents, and a story's sub-tasks that are left. `head`: a heading above the row.
   ticketRows(t) {
     const k = this.ticket;
     if (k.agent) return fuzzy(k.repos ?? [], k.query, (r) => r.name).slice(0, REPOS_SHOWN)
       .map((r) => ({ id: `gp-repo-${r.path}`, icon: svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.muted), name: r.name, hint: "", run: (cx) => this.ship(r, cx) }));
-    if (k.t.left?.length) return k.t.left.map((s) => ({ id: `gp-sub-${s.key}`, icon: div().w(14).text_color(t.foreground).child(ships()[s.key] ? "\u2192" : "\u00b7"), name: s.title, hint: s.key,
-      run: (cx) => { this.ticketFor(this.subTicket(s), cx, k.t); if (!ships()[s.key]) this.ticketGo(cx); } }));
-    return this.agents.filter((a) => a.installed).map((a, i) => ({ id: `gp-ship-${a.key}`, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "",
-      run: (cx) => this.shipWith(a, cx) }));
+    const subs = k.t.left ?? [];
+    const free = subs.filter((s) => !shipPath(s.key));
+    const agents = subs.length && free.length < 2 ? [] : this.agents.filter((a) => a.installed).map((a, i) => ({ id: `gp-ship-${a.key}`, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "",
+      head: i ? null : subs.length ? `Ship ${free.length} sub-tasks, across repos, with a lead agent` : "Ship it with",
+      run: (cx) => (subs.length ? this.shipLead(a, free, cx) : this.shipWith(a, cx)) }));
+    return [...agents, ...subs.map((s, i) => ({ id: `gp-sub-${s.key}`, icon: div().w(14).text_color(t.foreground).child(shipPath(s.key) ? "\u2192" : "\u00b7"), name: s.title, hint: s.key, head: i ? null : agents.length ? "Or only one sub-task" : "Ship a sub-task",
+      run: (cx) => { this.ticketFor(this.subTicket(s), cx, k.t); if (!shipPath(s.key)) this.ticketGo(cx); } }))];
   }
 
   ticketMenu(t) {
     const k = this.ticket;
     const rows = this.ticketRows(t);
-    const dim = (text) => div().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(text);
-    return v_flex().id("gp-ticket-rows").flex_1().min_h(0).overflow_y_scroll()
-      .child(dim(k.agent ? (k.query ? `Repo: ${k.query}` : `Ship with ${k.agent.name}, in which repo? Type to filter`) : k.t.left?.length ? "Ship a sub-task" : "Ship it with"))
+    const dim = (text) => div().flex_none().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(text);
+    return v_flex().id("gp-ticket-rows").track_scroll(this.shipScroll).flex_1().min_h(0).overflow_y_scroll()
+      .when(!!k.agent, (e) => e.child(dim(k.query ? `Repo: ${k.query}` : `Ship with ${k.agent.name}, in which repo? Type to filter`)))
       .when(!!k.agent && !rows.length, (e) => e.child(dim(!k.repos ? "Looking for your repos\u2026" : "No repo matches. Git folders are set in \u2699")))
-      .children(rows.map((r, i) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected))));
+      .children(rows.flatMap((r, i) => [...(r.head ? [dim(r.head)] : []), this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected))]));
   }
 
   // The text, sub-tasks and comments. The markers are what \u2191 and \u2193 scroll to: a handle can only reveal a child.
@@ -469,8 +473,7 @@ export default class GithubPrs extends View {
     const k = this.ticket;
     const { data } = this.texts.get(k.t.key) ?? {};
     const who = data ? data.assignee || "Unassigned" : k.t.assigned === false ? "Unassigned" : "";
-    const at = ships()[k.t.key]?.path;
-    const story = k.t.left?.length > 0;
+    const at = shipPath(k.t.key);
     const button = (id, text, hint, go, main) => h_flex().id(id).flex_none().h(26).px(9).gap(8).items_center().rounded(6).border(1).cursor_pointer()
       .border_color(main ? t.accent : t.border).text_color(main ? t.accent : t.foreground).hover((s) => s.bg(t.hover)).on_click((_e, cx) => go(cx))
       .child(text).child(div().text_size(11).text_color(t.dim).child(hint));
@@ -484,7 +487,7 @@ export default class GithubPrs extends View {
       rule(t),
       h_flex().flex_none().px(5).py(3).gap(6).items_center()
         .child(k.menu ? button("gp-ticket-back", "Back", "esc", (cx) => this.ticketBack(cx))
-          : button("gp-ticket-go", at ? (agentIn(at) ? "Go to its agent" : "Open its checkout") : story ? "Ship a sub-task\u2026" : "Ship it with\u2026", "\u21b5", (cx) => this.ticketGo(cx), true))
+          : button("gp-ticket-go", at ? (agentIn(at) ? "Go to its agent" : "Open its checkout") : "Ship it with\u2026", "\u21b5", (cx) => this.ticketGo(cx), true))
         .when(!k.menu, (e) => e.child(button("gp-ticket-open", "Open in Jira", "b", (cx) => this.openInJira(cx))))
         .child(div().flex_1())
         .child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(k.menu ? "\u2191\u2193 choose" : "\u2191\u2193 scroll \u00b7 \u2190\u2192 other tickets \u00b7 esc back")),
@@ -508,8 +511,10 @@ export default class GithubPrs extends View {
     }
     const rows = this.ticketRows(theme());
     const text = k.agent ? typed(k.query, e) : null;
-    if (e.key === "down" || e.key === "up") { if (rows.length) this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length; }
-    else if (e.key === "enter") return rows[this.at]?.run(cx);
+    if (e.key === "down" || e.key === "up") { 
+      if (rows.length) this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
+      this.shipScroll.scroll_to_item(this.at + (k.agent ? 1 : rows.slice(0, this.at + 1).filter((r) => r.head).length)); // past the headings
+    } else if (e.key === "enter") return rows[this.at]?.run(cx);
     else if (text !== null) { k.query = text; this.at = 0; }
     else if (this.sideBacks().includes(e.key)) return this.ticketBack(cx);
     else { const r = rows.find((x) => x.hint && x.hint === e.key); if (r) return r.run(cx); }
@@ -526,14 +531,27 @@ export default class GithubPrs extends View {
     });
   }
 
+  reviewerFor(agent) { return this.agents.find((a) => a.installed && a.key === prefs().reviewer) ?? agent; }
+
+  shipLead(agent, subs, cx) {
+    const { t } = this.ticket;
+    this.closeKeyboard(cx);
+    if (this.fixing.has(t.key)) return; // a second press while it starts
+    this.fixing.add(t.key);
+    cx.spawn(async (cx) => {
+      await shipStory(t, subs, agent, this.reviewerFor(agent));
+      this.fixing.delete(t.key);
+      this.apply(); cx.notify();
+    });
+  }
+
   ship(repo, cx) {
     const { t, agent } = this.ticket;
     this.closeKeyboard(cx);
     if (this.fixing.has(t.key)) return; // a second press while the worktree is made
     this.fixing.add(t.key);
-    const reviewer = this.agents.find((a) => a.installed && a.key === prefs().reviewer) ?? agent;
     cx.spawn(async (cx) => {
-      await shipTicket(t, repo, agent, reviewer);
+      await shipTicket(t, repo, agent, this.reviewerFor(agent));
       this.fixing.delete(t.key);
       this.apply(); cx.notify();
     });
@@ -1437,7 +1455,7 @@ export default class GithubPrs extends View {
     const narrowed = this.isNarrowed();
     const board = this.isBoard();
     const cooling = Date.now() - this.fetchedAt < COOLDOWN;
-    const body = v_flex().id("gp-body").on_size_change((sz) => { this.cardH = sz.height; }).relative().w(board ? this.boardW() : PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
+    const body = v_flex().id("gp-body").on_size_change((sz, cx) => { if (this.cardH !== sz.height) { this.cardH = sz.height; if (this.ticket) cx.notify(); } }).relative().w(board ? this.boardW() : PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
       .track_focus(this.handle).key_context("GithubPrsCard").on_key_down((e, cx) => this.onKey(e, cx))
       .on_action("gp-enter", (_e, cx) => this.onKey({ key: "enter", modifiers: {} }, cx))

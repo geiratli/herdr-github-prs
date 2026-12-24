@@ -8,7 +8,8 @@ const keysIn = (p) => `${p.title} ${p.headRef ?? ""}`.toUpperCase().match(/\b[A-
 // PR's card takes over; one with sub-tasks leaves when each unfinished sub-task has a PR. A sub-task shows on its
 // parent's card (`inPr`, `done` of `subs`; `left` are the ones to do), and alone only when the parent isn't listed. Epics (level 1 and up) are
 // left out. A ticket nobody is assigned to waits in "todo", whatever its status says. Assigned ones come first.
-// `ships`: ticket key → its checkout (lib/branches.js shipTicket): an agent is on it, so it is in progress.
+// `ships`: ticket key → its checkout (lib/branches.js shipTicket): an agent is on it, so it is in progress. One with a
+// `lead` agent stays, even with all its PRs up: the lead still has reviews to run and a report to give.
 export const ticketsOf = (issues, prs, ships = {}) => {
   const list = issues.filter((t) => t.level <= 0);
   const named = new Set(prs.flatMap(keysIn));
@@ -17,7 +18,7 @@ export const ticketsOf = (issues, prs, ships = {}) => {
     const open = t.subs.filter((s) => s.category !== "done");
     const inPr = open.filter((s) => named.has(s.key)).length;
     const done = t.subs.length - open.length;
-    if (open.length ? inPr === open.length : named.has(t.key)) return [];
+    if (!ships[t.key]?.lead && (open.length ? inPr === open.length : named.has(t.key))) return [];
     const shipped = [t, ...open].some((s) => ships[s.key]);
     const started = t.category !== "new" || named.has(t.key) || inPr > 0 || done > 0 || open.some((s) => s.category !== "new");
     return [{ ...t, inPr, done, left: open.filter((s) => !named.has(s.key)), stage: shipped || (t.assigned && started) ? "doing" : "todo" }];

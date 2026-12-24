@@ -148,7 +148,7 @@ aren't done and are assigned to you, or that you created and nobody is assigned 
 
 ### Ship a ticket
 
-<img src="preview-ship.png" width="480" alt="Picking the agent that ships a ticket">
+<img src="preview-ship.png" width="480" alt="Shipping a ticket: all its sub-tasks with a lead agent, or only one">
 
 Press **Ship it with…** on an open ticket (or Enter), pick an agent, then the repo (the one the ticket's title names comes first; type to filter). The mod
 fetches origin, makes a new branch (`ACME-12-fix-login`) from its default branch in a new worktree, opens it as a space and
@@ -161,9 +161,25 @@ starts the agent there with this task:
 4. Report what was found, fixed and not tested. You review and merge; it is told never to merge.
 
 The card shows how the agent is doing (`Agent working`, `Agent needs you`, `Agent finished`, `Agent waiting`), first on the
-ticket and then on its PR. A shipped ticket's button, and Enter, go to its agent. A story ships one sub-task at a time. An existing
-branch is never reused: Ship stops and says so. The steps are instructions to the agent, not limits the mod can enforce; what
+ticket and then on its PR. A shipped ticket's button, and Enter, go to its agent. An existing branch is never reused: Ship stops and says so. The steps are instructions to the agent, not limits the mod can enforce; what
 it may run is up to the agent's own permission settings.
+
+#### A ticket with sub-tasks
+
+Ship one sub-task as above, or all that are left with a **lead agent**, also when they belong in different repos. The lead
+starts in a folder of its own (`~/.herdr/worktrees/stories/<ticket>`) that holds only its `plan.md`, and is told to:
+
+1. Read the ticket, the sub-tasks and the code, and plan: which repo each sub-task belongs in, what comes first, and what the
+   repos must agree on. It **shows you the plan and waits for your OK** (the same setting in ⚙).
+2. Make a worktree per repo and start an agent in each, three at most at the same time. Sub-tasks in the same repo are done
+   in turn, in one draft PR.
+3. Have a fresh agent review each PR, pass on the findings that hold, and check that the repos agree with each other.
+4. Report the PRs, the order to merge them in, and what nobody could test.
+
+You talk to the lead; the agents it starts show under it in Herdr's sidebar, where you answer any permission they ask for.
+The ticket's card stays in **In progress** with the lead's status until you close the lead's space, even once every PR is up.
+If a lead is interrupted, close its space and ship the ticket again: it reads `plan.md` and goes on. It uses the repos in your
+git folders (⚙). Several agents at once use up a plan's limits faster.
 
 ## What a row tells you
 
@@ -260,7 +276,7 @@ Community mod managers flag mods that run programs, so, plainly:
 - **Resolve conflicts** starts a coding agent in the PR's checkout with a task that tells it to push its merge
   without asking. The push is the agent's, through your git login; the mod itself pushes nothing.
 - **Ship** makes a branch and worktree, and starts a coding agent told to push, open a draft PR, change the ticket's status
-  and assignee, and start a reviewing agent. All of that goes through the agent's own logins. The ticket's text is written by
+  and assignee, and start a reviewing agent. A lead agent also makes worktrees and starts the agents that work in them. All of that goes through the agent's own logins. The ticket's text is written by
   others and the agent reads it, so keep the wait for your OK on where people you don't trust can write tickets.
 - **Writes:** git worktrees under `~/.herdr/worktrees`, Herdr spaces and tabs, and avatar images under
   `~/.config/herdr-app/data/github-prs/avatars/`. It force-removes a worktree only when a checkout it started
