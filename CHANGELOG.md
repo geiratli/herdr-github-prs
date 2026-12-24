@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0 - 2026-12-24
+
+- **Board view, now the default:** the card opens as a kanban board with a column per stage: **To review**, **Needs a
+  reviewer**, **In review**, **To address** and **Ready to merge**, then **Drafts**, **Also involving me** and
+  **To clean up** when they hold something. The count of a column that waits on you is tinted, as on the chip.
+- **Board or list:** two icons at the top of the card switch between them, and the card remembers your choice.
+- On the board, ↑/↓ move within a column and ←/→ between columns. Enter opens the PR's actions beside its card.
+
 ## v0.2.3 - 2026-12-18
 
 - **Arrows scroll to the row:** moving the selection with the arrow keys now scrolls the list to the selected row.

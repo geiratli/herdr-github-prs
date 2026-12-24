@@ -7,9 +7,10 @@
 // And the repo → branch picker (GitHub Desktop style): opened as a dialog, `props().picker` is set (lib/picker.js).
 import { View, div, svg, image } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
-import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes, notify } from "herdr";
+import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes, notify, settings } from "herdr";
 import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
+import { STAGES, arrowKey, columnsOf } from "./lib/board.js";
 import { Picker } from "./lib/picker.js";
 import { spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, startKey, typed } from "./lib/search.js";
@@ -18,7 +19,7 @@ import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQ
 import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
 
 const MOD = "github-prs";
-const VERSION = "0.2.3";       // bump with each release tag; the card offers newer GitHub releases
+const VERSION = "0.3.0";       // bump with each release tag; the card offers newer GitHub releases
 const REPO = "geiratli/herdr-github-prs";
 const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
@@ -36,6 +37,9 @@ const menuHeight = (rows) => Math.min(491, 90 + rows * 31); // browser, terminal
 const UPDATED_READ = 5000;     // ms after "Update branch" before the rows are read again. A guess, not measured: long enough for GitHub to see the new commit; the usual refresh catches anything later
 const MAX_LIST_H = 640;        // px; the list scrolls past this (a mod can't read the window height)
 const HEAD_H = 24, ROW_H = 46, SECTION_GAP = 21; // estimates that size the list to its rows
+const BOARD_W = 1400, BOARD_H = 440; // px: the board at its widest, and its columns' least height, so the row menu fits inside the card
+const COL_W = 150, COL_EMPTY = 116, COL_GAP = 8; // px: a column's least width (the board scrolls sideways past it), an empty column, the gap between
+const COL_HEAD = 28, CARD_H = 128; // px: a column's heading with its gap; a card's height before it has been measured
 const HERE_EVERY = 30 * 1000;   // ms between re-reads of the shown space's ahead/behind (the ↓N pull button); a space switch re-reads at once
 const OPEN_DELAY = 350;        // ms, so passing over the bar doesn't flash the card
 const CLOSE_DELAY = 300;       // ms, lets the pointer cross from the bar to the card
@@ -98,6 +102,7 @@ export default class GithubPrs extends View {
     ]);
     this.handle = cx.focus_handle(); // keyboard: the card takes it when opened with the key (keys.json → github-prs.toggle)
     this.scroll = ScrollHandle.new();
+    this.colScroll = Object.fromEntries(STAGES.map((s) => [s.id, ScrollHandle.new()])); // the board: this.scroll moves it sideways, these move each column
     this.partOf = new Map(); // row key → index of its row in the list, to scroll the selection into view
     this.keyOf = new Map();  // row element → its key, while the card is built (fills partOf)
     this.kbd = false;      // opened with the key: stays until Escape, a pick, or a click outside
@@ -200,15 +205,33 @@ export default class GithubPrs extends View {
   // ---------- keyboard ----------
 
   isNarrowed() { return this.query.trim() !== "" || !!this.only; }
-  shown() { return this.data && narrow(this.data, this.query, this.only, this.foldDrafts && !!this.data.grouped); } // the card's lists; this.data stays whole for the chip
-  flat() { return navigable(this.shown(), this.finished, this.isNarrowed()); } // the order the card shows
+  isBoard() { return prefs().view === "board"; }
+  shown() { return this.data && narrow(this.data, this.query, this.only, !this.isBoard() && this.foldDrafts && !!this.data.grouped); } // the card's lists; this.data stays whole for the chip
+  columns() { return this.data ? columnsOf(this.shown(), this.isNarrowed() ? [] : this.finished) : []; }
+  flat() { return this.isBoard() ? this.columns().flatMap((c) => c.items) : navigable(this.shown(), this.finished, this.isNarrowed()); } // the order the card shows
+
+  // Scroll the selection into view. The board: its column sideways, then the card within the column.
+  reveal() {
+    if (!this.isBoard()) return this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
+    const col = this.columns().find((c) => c.items.some((x) => x.key === this.selKey));
+    if (!col) return;
+    this.scroll.scroll_to_item(this.boardCols().findIndex((c) => c.id === col.id));
+    this.colScroll[col.id].scroll_to_item(col.items.findIndex((x) => x.key === this.selKey));
+  }
+
+  setView(view, cx) {
+    setShared(KEY_PREFS, { ...prefs(), view });
+    this.only = null; this.menuPr = null; this.revPr = null; this.adding = null; // the board has no quick filters
+    if (!this.flat().some((x) => x.key === this.selKey)) this.selKey = startKey(this.flat(), this.here); // a draft the list folds away
+    cx.notify();
+  }
 
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
     this.kbd = true; this.open = true; this.panel = "list";
     this.menuPr = null; this.revPr = null; this.adding = null; // not every close clears these: each open starts on the list
     this.selKey = startKey(this.flat(), this.here);
-    this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
+    this.reveal();
     this.grab(cx);
     cx.notify();
   }
@@ -226,7 +249,7 @@ export default class GithubPrs extends View {
   narrowTo(query, only, cx) {
     this.query = query; this.only = only; this.kbd = true; this.menuPr = null; this.revPr = null;
     this.selKey = this.flat()[0]?.key ?? null;
-    this.scroll.scroll_to_item(0);
+    if (this.isBoard()) this.reveal(); else this.scroll.scroll_to_item(0);
     cx.notify();
   }
 
@@ -239,12 +262,16 @@ export default class GithubPrs extends View {
     if (this.revPr) return this.revKey(e, cx);
     const list = this.flat();
     const i = list.findIndex((x) => x.key === this.selKey);
-    if (e.key === "down" || e.key === "up") {
+    if (this.isBoard() && ["down", "up", "left", "right"].includes(e.key)) {
+      if (!this.kbd) { this.kbd = true; return cx.notify(); } // as in the list, below
+      this.selKey = arrowKey(this.columns(), this.selKey, e.key);
+      this.reveal();
+    } else if (e.key === "down" || e.key === "up") {
       if (!this.kbd) { this.kbd = true; return cx.notify(); } // a key keeps a card opened by hover open; the first arrow shows the selection
       if (!list.length) return;
       const n = i < 0 ? 0 : (i + (e.key === "down" ? 1 : list.length - 1)) % list.length;
       this.selKey = list[n].key;
-      this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
+      this.reveal();
     } else if (i >= 0 && list[i].kind === "clean" && e.key === "enter") {
       if (!this.kbd) { this.kbd = true; return cx.notify(); } // it removes, so a card opened by hover shows the selection first
       return this.clean(list[i].item, cx);
@@ -257,9 +284,11 @@ export default class GithubPrs extends View {
   }
 
   // Top bar: the menu is drawn inside the card's popover, left of the card, so it needs no screen coordinates.
-  // Bottom bar: a popup right of the card, as with a click.
+  // Bottom bar: a popup right of the card, as with a click. The board fills the window's width, so with either bar it
+  // draws the menu over itself, beside the PR's column (placeSide).
+  drawsMenu() { return this.top || this.isBoard(); }
   menuFor(pr, cx) {
-    if (!this.top) return this.openMenu(pr, this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN, (this.vh || 800) - 60, 28);
+    if (!this.drawsMenu()) return this.openMenu(pr, this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN, (this.vh || 800) - 60, 28);
     this.menuPr = pr; this.revPr = null; this.at = 0; this.atId = null; this.adding = null;
     // the cached list shows at once; Herdr's fresh one replaces it
     knownAgents().then((a) => { this.agents = a; cx.notify(); }).catch(() => {});
@@ -310,14 +339,16 @@ export default class GithubPrs extends View {
     const rows = this.inlineMenuRows(theme());
     if (e.key === "down" || e.key === "up") this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
     else if (e.key === "enter") return rows[this.at]?.run(cx);
-    else if (e.key === "right" || e.key === "escape") this.menuPr = null; // → goes back to the card
+    else if (this.sideBacks().includes(e.key)) this.menuPr = null; // back to the card
     else { const r = rows.find((x) => x.hint === e.key); if (r) return r.run(cx); }
     cx.notify();
   }
 
+  sideBacks() { return this.isBoard() ? ["left", "right", "escape"] : ["right", "escape"]; } // the keys that leave a menu drawn in the card
+
   revKey(e, cx) {
     const rev = this.revMenu(this.revPr);
-    if (!rev || this.revKeys(e, this.revRows(rev), rev, ["right", "escape"], cx) === "back") { this.revPr = null; this.adding = null; } // → back to the card
+    if (!rev || this.revKeys(e, this.revRows(rev), rev, this.sideBacks(), cx) === "back") { this.revPr = null; this.adding = null; }
     cx.notify();
   }
 
@@ -362,7 +393,7 @@ export default class GithubPrs extends View {
         this.open = true;
         this.menuPr = null; this.revPr = null; this.adding = null; // as toggleKeyboard
         this.selKey = startKey(this.flat(), this.here); // the hidden selection is a PR, so stray Enters can't remove a worktree
-        this.scroll.scroll_to_item(this.partOf.get(this.selKey) ?? 0);
+        this.reveal();
         this.grab(cx); cx.notify();
       });
     } else if (!over() && this.open) {
@@ -584,25 +615,10 @@ export default class GithubPrs extends View {
     ];
   }
 
-  // Top bar: the card with the reviewer panel on its left, level with the row, as withMenu draws the row menu.
-  withReviewers(t) {
-    const rev = this.revMenu(this.revPr);
-    const card = this.card(t); // first: it walks the rows and records where each one sits
-    if (!rev) return card;     // the details went (an account switch): only the card
-    const width = Math.max(200, Math.min(MENU_W, Math.round((this.vw || 1200) - PANEL_W - CARD_MARGIN - 16)));
-    const h = revPanelH(rev.slots);
-    const y = LIST_TOP + (this.rowY.get(this.revPr.url) ?? 0);
-    const mt = Math.max(0, this.cardH ? Math.min(y, this.cardH - h) : y);
-    return h_flex().gap(8).items_start()
-      .child(v_flex().id("gp-rev-panel").mt(mt).w(width).h(h).p(5).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
-        .text_size(12.8).text_color(t.foreground).children(this.reviewerPanel(this.revPr, this.revRows(rev), rev, t)))
-      .child(card);
-  }
-
   // A press on a row's reviewers chip: their own panel, apart from the row menu. Top bar: drawn left of the card.
   // Bottom bar: a popup right of the card, its bottom on the chip's. The press stops here, so the row menu stays shut.
   openReviewers(p, e, cx) {
-    if (this.top) return this.reviewersFor(p, cx);
+    if (this.drawsMenu()) return this.reviewersFor(p, cx);
     const chipX = e.position.x - (e.local_position?.x ?? 0), chipY = e.position.y - (e.local_position?.y ?? 0);
     const cardRight = chipX + (e.bounds?.width ?? 0) + CHIP_TO_CARD + (this.kbd ? 26 : 0); // + the → column a key open adds
     this.openRevPopup(p, cardRight, chipY, e.bounds?.height ?? 20);
@@ -617,7 +633,7 @@ export default class GithubPrs extends View {
 
   reviewersFor(pr, cx) {
     if (!this.reviewersOf(pr)) return; // no details yet: nothing to list
-    if (!this.top) return this.openRevPopup(pr, (this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN) + PANEL_W, (this.vh || 800) - 60, 28);
+    if (!this.drawsMenu()) return this.openRevPopup(pr, (this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN) + PANEL_W, (this.vh || 800) - 60, 28);
     this.kbd = true; this.menuPr = null; this.revPr = pr; this.at = 0; this.atId = null; this.adding = null;
     cx.notify();
   }
@@ -730,23 +746,36 @@ export default class GithubPrs extends View {
         .on_open_change((open, cx) => { if (!open && (this.menuUp() || Date.now() < this.keepOpenUntil)) return; // a press in the click menu is "outside" to the card
           this.open = open; if (!open) { this.panel = "list"; this.kbd = false; this.menuPr = null; } cx.notify(); })
         .trigger(div().id("gp-trigger").on_hover((on, cx) => this.hover("trigger", on, cx)).child(content))
-        .content((this.panel === "settings" ? this.settings(t) : this.panel === "accounts" ? this.accountsPanel(t) : this.menuPr && this.top ? this.withMenu(t) : this.revPr && this.top ? this.withReviewers(t) : this.card(t)).on_hover((on, cx) => this.hover("card", on, cx))));
+        .content((this.panel === "settings" ? this.settings(t) : this.panel === "accounts" ? this.accountsPanel(t) : this.isBoard() ? this.card(t) : this.withSide(t)).on_hover((on, cx) => this.hover("card", on, cx))));
   }
 
   // ---------- hover card ----------
 
-  // The card with its action menu on the left: the popover is anchored at its right edge, so the card stays put.
-  withMenu(t) {
-    const rows = this.inlineMenuRows(t);
-    const width = Math.max(200, Math.min(MENU_W, Math.round((this.vw || 1200) - PANEL_W - CARD_MARGIN - 16)));
+  // The row menu or reviewer panel drawn in the card's popover: its PR, height and box. Null when neither is open, or
+  // the PR's details went (an account switch).
+  sideBox(t) {
+    const box = (id, h, kids) => v_flex().id(id).h(h).p(5).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
+      .text_size(12.8).text_color(t.foreground).children(kids);
+    if (this.menuPr) {
+      const rows = this.inlineMenuRows(t);
+      const h = menuHeight(rows.length);
+      return { pr: this.menuPr, h, el: box("gp-inline-menu", h, this.menuChildren(this.menuPr, rows, t)) };
+    }
+    const rev = this.revPr && this.revMenu(this.revPr);
+    if (!rev) return null;
+    const h = revPanelH(rev.slots);
+    return { pr: this.revPr, h, el: box("gp-rev-panel", h, this.reviewerPanel(this.revPr, this.revRows(rev), rev, t)) };
+  }
+
+  // The list with that box on its left: the popover is anchored at its right edge, so the card stays put.
+  withSide(t) {
     const card = this.card(t); // first: it walks the rows and records where each one sits
-    const h = menuHeight(rows.length);
-    const y = LIST_TOP + (this.rowY.get(this.menuPr.url) ?? 0); // level with the row, kept inside the card's height
-    const mt = Math.max(0, this.cardH ? Math.min(y, this.cardH - h) : y);
-    return h_flex().gap(8).items_start()
-      .child(v_flex().id("gp-inline-menu").mt(mt).w(width).h(h).p(5).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
-        .text_size(12.8).text_color(t.foreground).children(this.menuChildren(this.menuPr, rows, t)))
-      .child(card);
+    const side = this.sideBox(t);
+    if (!side) return card;
+    const width = Math.max(200, Math.min(MENU_W, Math.round((this.vw || 1200) - PANEL_W - CARD_MARGIN - 16)));
+    const y = LIST_TOP + (this.rowY.get(side.pr.url) ?? 0); // level with the row, kept inside the card's height
+    const mt = Math.max(0, this.cardH ? Math.min(y, this.cardH - side.h) : y);
+    return h_flex().gap(8).items_start().child(side.el.mt(mt).w(width)).child(card);
   }
 
   // Press: the menu (browser / terminal / agents), beside the card, never over it: the card is drawn
@@ -754,7 +783,7 @@ export default class GithubPrs extends View {
   // Bottom bar: right of the card, its bottom on the clicked row's, growing upward (no room below).
   // Top bar: the block is at the window's right edge, so left of the card, its top on the row's, growing down.
   pick(e, p, cx) {
-    if (this.top) { this.kbd = true; return this.menuFor(p, cx); } // top bar: the menu is drawn in the card, no screen coordinates
+    if (this.drawsMenu()) { this.kbd = true; return this.menuFor(p, cx); } // no screen coordinates needed
     const rowX = e.position.x - (e.local_position?.x ?? 0);
     const rowY = e.position.y - (e.local_position?.y ?? 0);
     const rowH = e.bounds?.height ?? 28;
@@ -793,21 +822,42 @@ export default class GithubPrs extends View {
       .tooltip(`${p.title}\n${p.repo}#${p.number}`)
       .on_size_change((sz) => this.sizes.set(p.url, sz.height))
       .on_mouse_down("left", (e, cx) => this.pick(e, p, cx))
-      .child(div().size(7).flex_none().rounded_full().bg(ciColor(p.ci, t)).tooltip(p.ci ? `CI: ${p.ci.toLowerCase()}` : "No CI"))
-      // Every listed PR is open (prs.sh asks for is:open), so these two icons are all. A press opens the PR on GitHub and
-      // stops here, as the chips' presses do, so the row's menu does not open too.
-      .child(div().flex_none().size(20).mx(-3).flex().items_center().justify_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
-        .tooltip(`${p.draft ? "Draft" : "Open"}: click to open it on GitHub`)
-        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); exec("open", [p.url]).catch(() => {}); })
-        .child(svg(`mods/${MOD}/icons/${p.draft ? "pr-draft" : "pr-open"}.svg`).size(14).text_color(p.draft ? t.muted : (t.ansi2 ?? t.done))))
+      .children(this.prMarks(p, t))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().truncate().text_color(t.foreground).child(p.title))
         .child(h_flex().gap(6).items_center().min_w(0).overflow_hidden()
           .child(div().flex_none().text_size(11).text_color(t.dim).child(`${p.repo.split("/").pop()}#${p.number}`))
           .when(!!p.focus, (e) => e.children(this.metaBits(p, key, t)))
-          .children(tags.map((g) => (g.fix && g.fix === fixOf(p) ? this.fixButton(p, g, t) : pill(g.text, g.color, t)))))) // a step is a button only when GitHub allows its fix
+          .children(this.tagPills(p, tags, t))))
       .when(!!p.focus, (e) => e.child(this.focusChips(p, withPending(p.focus.reviewers, this.pending, p.url), t)))
       .when(this.kbd && !this.top, (e) => e.child(p.url === this.selKey ? arrow("→") : div().flex_none().w(18))));
+  }
+
+  // The CI dot and the PR icon. Every listed PR is open (prs.sh asks for is:open), so open and draft are all the icons.
+  // A press on the icon opens the PR on GitHub and stops here, as the chips' presses do, so the row's menu does not open too.
+  prMarks(p, t) {
+    return [
+      div().size(7).flex_none().rounded_full().bg(ciColor(p.ci, t)).tooltip(p.ci ? `CI: ${p.ci.toLowerCase()}` : "No CI"),
+      div().flex_none().size(20).mx(-3).flex().items_center().justify_center().rounded(5).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(`${p.draft ? "Draft" : "Open"}: click to open it on GitHub`)
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); exec("open", [p.url]).catch(() => {}); })
+        .child(svg(`mods/${MOD}/icons/${p.draft ? "pr-draft" : "pr-open"}.svg`).size(14).text_color(p.draft ? t.muted : (t.ansi2 ?? t.done))),
+    ];
+  }
+
+  tagPills(p, tags, t) {
+    return tags.map((g) => (g.fix && g.fix === fixOf(p) ? this.fixButton(p, g, t) : pill(g.text, g.color, t))); // a step is a button only when GitHub allows its fix
+  }
+
+  // What my PR needs next, as pills: its step once the details are in, before that its status.
+  mineTags(p, t) {
+    const red = t.ansi1 ?? t.blocked, green = t.ansi2 ?? t.done;
+    const turn = p.focus?.turn;
+    if (turn) return turn.step ? [{ text: turn.step, fix: turn.fix, color: turn.go ? green : turn.group === "wait" || turn.quiet ? t.dim : red }] : [];
+    return [
+      ...p.reasons.map((text) => ({ text, color: red })),
+      ...(p.ready ? [{ text: "ready to merge", color: green }] : p.decision === "APPROVED" ? [{ text: "approved", color: green }] : []),
+    ];
   }
 
   keyed(key, el) { this.keyOf.set(el, key); return el; }
@@ -1021,6 +1071,85 @@ export default class GithubPrs extends View {
       })];
   }
 
+  // ---------- board ----------
+
+  zoom() { return settings()?.zoom || 1; } // measured sizes are window px; what we write is that divided by the zoom
+
+  // The columns on screen, left to right, with their widths. Which ones show, and which are narrow because they are
+  // empty, comes from the whole data, so a search doesn't make the columns jump.
+  boardCols() {
+    const whole = this.data ? columnsOf(this.data, this.finished) : [];
+    const cols = this.columns().map((c, i) => ({ ...c, bare: !whole[i].items.length })).filter((c) => !c.bare || !c.optional);
+    const bare = cols.filter((c) => c.bare).length;
+    const room = this.boardW() - 22 - (cols.length - 1) * COL_GAP - bare * COL_EMPTY; // 22: the card's padding and border
+    const w = Math.max(COL_W, Math.floor(room / Math.max(1, cols.length - bare)));
+    return cols.map((c) => ({ ...c, w: c.bare ? COL_EMPTY : w }));
+  }
+
+  boardW() { return Math.max(PANEL_W, Math.min(BOARD_W, Math.floor((this.vw || 1200) / this.zoom()) - CARD_MARGIN - 16)); }
+
+  board(cols, t) {
+    const room = Math.min(MAX_LIST_H, (this.vh || 800) / this.zoom() - 155); // 155: the bar above, the card's header and footer, a margin below
+    const h = Math.max(BOARD_H, Math.min(room, COL_HEAD + Math.max(0, ...cols.map((c) => c.items.length)) * CARD_H));
+    return h_flex().id("gp-board").track_scroll(this.scroll).w_full().h(h).gap(COL_GAP).items_start().overflow_x_scroll()
+      .children(cols.map((c) => {
+        const n = c.items.length;
+        const color = c.go ? (t.ansi2 ?? t.done) : t.blocked;
+        const on = c.yours && n > 0; // the chip's look for a count that waits on you
+        return v_flex().id(`gp-col-${c.id}`).flex_none().w(c.w).h_full().p(4).rounded(7).bg(t.raised)
+          .child(h_flex().flex_none().h(COL_HEAD - 4).px(4).gap(6).items_center()
+            .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(n ? t.foreground : t.dim).child(c.name))
+            .child(div().flex_none().px(5).h(16).flex().items_center().rounded(5).text_size(10.5).text_color(on ? color : t.dim).when(on, (e) => e.bg(color + "26")).child(String(n))))
+          .child(v_flex().id(`gp-cards-${c.id}`).track_scroll(this.colScroll[c.id]).flex_1().min_h(0).gap(4).overflow_y_scroll()
+            .children(c.items.map((x) => (x.kind === "clean" ? this.cleanCard(x, t) : this.prCard(x.item, c.id, t)))));
+      }));
+  }
+
+  boardCard(key, t) {
+    return v_flex().id(`gp-card-${key}`).flex_none().w_full().p(7).gap(4).rounded(6).border(1).bg(t.popover).cursor_pointer()
+      .border_color(this.kbd && key === this.selKey ? t.accent : t.border).hover((s) => s.bg(t.hover));
+  }
+
+  // A PR on the board: what a row has, stacked. The step is left out where the column already says it.
+  prCard(p, stage, t) {
+    const said = stage === "ask" || stage === "merge";
+    const tags = ["asked", "other"].includes(stage) ? [] : this.mineTags(p, t).filter((g) => !said || g.fix);
+    return this.boardCard(p.url, t)
+      .tooltip(`${p.title}\n${p.repo}#${p.number}`)
+      .on_size_change((sz) => this.sizes.set(`card:${p.url}`, sz.height / this.zoom()))
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.handle.focus(); this.selKey = p.url; this.pick(e, p, cx); }) // stops: the card's own press closes the menu
+      .child(h_flex().gap(8).items_center().text_size(11).text_color(t.dim).children(this.prMarks(p, t))
+        .child(h_flex().flex_1().min_w(0)
+          .child(div().min_w(0).truncate().child(p.repo.split("/").pop())).child(div().flex_none().child(`#${p.number}`))))
+      .child(div().max_h(48).line_height("16px").overflow_hidden().whitespace_normal().text_color(t.foreground).child(p.title)) // three lines
+      .child(h_flex().flex_wrap().gap(6).items_center().overflow_hidden()
+        .when(!!p.focus, (e) => e.children(this.metaBits(p, stage === "asked" ? "review" : stage, t)))
+        .children(this.tagPills(p, tags, t)))
+      .when(!!p.focus, (e) => e.child(this.focusChips(p, withPending(p.focus.reviewers, this.pending, p.url), t).w_full()));
+  }
+
+  cleanCard({ key, item: w }, t) {
+    return this.boardCard(key, t).tooltip(`Remove ${w.path}`)
+      .on_click((_e, cx) => this.clean(w, cx))
+      .child(div().truncate().text_size(11).text_color(t.dim).child(w.label))
+      .child(h_flex().child(pill(w.state.toLowerCase(), t.ansi3 ?? t.done, t)));
+  }
+
+  // The row menu or reviewer panel over the board: right of its PR's column, or left of it when there is no room.
+  placeSide(cols, t) {
+    const side = this.sideBox(t);
+    if (!side) return null;
+    const at = Math.max(0, cols.findIndex((c) => c.items.some((x) => x.key === side.pr.url)));
+    const before = cols[at].items.slice(0, Math.max(0, cols[at].items.findIndex((x) => x.key === side.pr.url)));
+    const left = 11 + cols.slice(0, at).reduce((x, c) => x + c.w + COL_GAP, 0) - this.scroll.offset().x; // 11: the card's padding and border
+    const right = left + cols[at].w + 4;
+    const x = right + MENU_W + 8 <= this.boardW() ? right : left - MENU_W - 4;
+    const y = LIST_TOP + COL_HEAD + before.reduce((n, i) => n + (this.sizes.get(`card:${i.key}`) ?? CARD_H) + 4, 0) - this.colScroll[cols[at].id].offset().y;
+    const max = this.cardH ? this.cardH / this.zoom() - side.h - 8 : y;
+    return side.el.absolute().left(Math.max(8, x)).top(Math.max(8, Math.min(y, max))).w(MENU_W)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()); // not a press on the cards under it
+  }
+
   // The search box, in the header's free space (24 px, the header's height, so LIST_TOP still holds).
   // Not a text field: the card keeps the keyboard and onKey adds each typed key (lib/search.js says why).
   // The caret always shows: every open takes the keyboard (grab).
@@ -1037,14 +1166,16 @@ export default class GithubPrs extends View {
   card(t) {
     const d = this.shown();
     const narrowed = this.isNarrowed();
+    const board = this.isBoard();
     const cooling = Date.now() - this.fetchedAt < COOLDOWN;
-    const body = v_flex().id("gp-body").on_size_change((sz) => { this.cardH = sz.height; }).w(PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
+    const body = v_flex().id("gp-body").on_size_change((sz) => { this.cardH = sz.height; }).relative().w(board ? this.boardW() : PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
       .track_focus(this.handle).key_context("GithubPrsCard").on_key_down((e, cx) => this.onKey(e, cx))
       .on_action("gp-enter", (_e, cx) => this.onKey({ key: "enter", modifiers: {} }, cx))
       .on_action("gp-reviewers", (_e, cx) => this.reviewersKey(cx))
       .on_mouse_down("left", (_e, cx) => { // a click in the card also hands it the arrow keys (and keeps it open until Esc or a click outside)
         if (!this.kbd) { this.kbd = true; this.selKey ??= this.flat()[0]?.key ?? null; }
+        if (board) { this.menuPr = null; this.revPr = null; this.adding = null; } // a press beside the menu closes it
         this.handle.focus(); cx.notify();
       });
     this.partOf.clear(); this.keyOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
@@ -1058,27 +1189,27 @@ export default class GithubPrs extends View {
         .on_click((_e, cx) => this.showAccounts(cx))
         .child(this.avatar(this.login(), 20, t))
         .child(div().truncate().text_size(12).text_color(t.foreground).child(this.login())))
+      .child(h_flex().flex_none().rounded(5).bg(t.raised).children([["board", "Board"], ["list", "List"]].map(([view, name]) =>
+        iconButton(`gp-view-${view}`, view, name, (cx) => this.setView(view, cx), t).when(prefs().view === view, (e) => e.bg(t.selected)))))
       .child(iconButton("gp-settings", "gear", "Settings", (cx) => { this.panel = "settings"; cx.notify(); }, t));
     const foot = h_flex().gap(8).items_center().px(2)
       .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(this.error ? (t.ansi1 ?? t.blocked) : t.dim)
         .child(this.error ?? (d ? `Updated ${new Date(this.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · click a PR to open it` : "Loading…")))
       .child(iconButton("gp-refresh", "refresh", cooling ? "Refreshing…" : "Refresh now", (cx) => { this.fetch(cx); cx.notify(); }, t, !cooling));
     body.child(head).child(rule(t));
+    if (d && board) {
+      const cols = this.boardCols();
+      const none = narrowed && !cols.some((c) => c.items.length);
+      body.child(none ? div().h(BOARD_H).px(6).text_color(t.dim).truncate().child(`No PRs match "${this.query.trim()}".`) : this.board(cols, t)).child(rule(t)).child(foot);
+      return body.when(!none, (e) => e.children([this.placeSide(cols, t)].filter(Boolean))); // last, so it is drawn over the columns
+    }
     if (d) {
       const parts = [];
       const heights = [];
       const rowsOf = (l) => l.length + (prefs().sort === "repo" ? new Set(l.map((p) => p.repo)).size * 0.7 : 0); // group headings
       // Sections go into the list flat, so scroll_to_item can reveal a row, not only its section. Gap 2 + rule margins 8 = SECTION_GAP.
       const add = (nodes, n) => { if (parts.length) parts.push(rule(t).my(8)); parts.push(...nodes); heights.push(HEAD_H + Math.max(1, n) * ROW_H); };
-      const turn = (p) => p.focus.turn.step ? [{ text: p.focus.turn.step, fix: p.focus.turn.fix, color: p.focus.turn.go ? (t.ansi2 ?? t.done) : p.focus.turn.group === "wait" || p.focus.turn.quiet ? t.dim : (t.ansi1 ?? t.blocked) }] : [];
-      const mineTags = (p) => p.focus?.turn ? turn(p) : [ // the next step says what "CI failing" or "ready to merge" said
-        ...p.reasons.map((text) => ({ text, color: t.ansi1 ?? t.blocked })),
-        ...(p.ready
-          ? [{ text: "ready to merge", color: t.ansi2 ?? t.done }]
-          : p.decision === "APPROVED"
-            ? [{ text: "approved", color: t.ansi2 ?? t.done }]
-            : []),
-      ];
+      const mineTags = (p) => this.mineTags(p, t);
       const empty = !narrowed ? "Nothing waiting" : this.query.trim() ? `No PRs match "${this.query.trim()}".` : "No PRs left in this filter. Esc shows all.";
       if (this.finished.length && !narrowed) add(this.cleanSection(t), this.finished.length);
       if (!narrowed || d.review.length || this.only === "review") add(this.section("Review requested", d.review, "review", () => [], t, null, empty), rowsOf(d.review));

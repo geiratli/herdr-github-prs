@@ -4,12 +4,18 @@ A [Herdr](https://herdr.dev) **desktop app** mod: a top-bar chip with counts of 
 attention, and a hover card listing them. Click a PR to open it in a browser, a terminal or a coding agent,
 in a git worktree made for its branch.
 
+![The card as a board, a column per stage](preview-board.png)
+
+The list view, with the chip and the click menu:
+
 ![The PR chip, hover card and click menu](preview.png)
 
 - **Chip:** `review` (asked of you), `your move` (your PRs that wait on you; before the reviewers load: `mine`
   and `to fix`), `other` (assigned, mentioned, commented, reviewed), and `to clean` (worktrees of merged or closed PRs).
   A count that waits on you (`review`, `your move`, `to fix`) sits on a tinted badge while above zero, in the colour
   and look of Herdr's own **Needs you** on an agent.
+- **Board or list:** the card opens as a board with a column per stage; two icons at its top switch to the list and back
+  (below).
 - **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
   it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
@@ -98,7 +104,28 @@ person wrote last on an open thread, **N to fix** to show only your PRs to fix, 
 approved, ready-to-merge PRs. They work together with the search. Click the pill again
 to show all. Esc empties the search, then the quick filter, then closes the card.
 
+On the board, ↑/↓ move within a column and ←/→ to the next column with cards; Enter opens a PR's actions beside its card,
+and ←, → or Esc closes them. The board has no quick filters: its columns do that job.
+
+## The board
+
+| Column | What is in it |
+|---|---|
+| **To review** | reviews asked of you |
+| **Needs a reviewer** | your PRs with nobody left to wait on: nobody asked yet, or everyone asked has only commented |
+| **In review** | your PRs waiting on a reviewer, or on CI once approved |
+| **To address** | your PRs with conflicts, changes asked, failing CI or an open thread to answer |
+| **Ready to merge** | your approved PRs with green CI, and approved ones that only need `Update branch` |
+| **Drafts**, **Also involving me**, **To clean up** | shown only when they hold something |
+
+A tinted count is a column that waits on you, as on the chip (green: ready to merge). Before the reviewers load, the
+columns go by review status and CI alone. An empty column is narrow, and a narrow window scrolls the board sideways.
+The **Sort** setting orders the cards within a column. The card remembers whether you last used the board or the list.
+
 ## What a row tells you
+
+A card on the board shows the same, stacked. It leaves out the next step where the column already says it.
+
 
 - **The PR icon** (open or draft): click it to open the PR on GitHub. A click anywhere else on the row opens its menu.
 - **Base:** `→ <branch>` after the number. The base most of your listed PRs in that repo use is dim; any other stands out.
@@ -120,7 +147,7 @@ to show all. Esc empties the search, then the quick filter, then closes the card
   a ring still waiting, grey commented or dismissed. Hover for every name, click to change them. A dashed
   `+ Reviewer` means no one yet.
   Bots never get an avatar: their threads show in the chip instead.
-- **Whose turn:** with the default sort, My PRs comes in three groups. **Your move**, in this order:
+- **Whose turn:** in the list, with the default sort, My PRs comes in three groups. **Your move**, in this order:
   conflicts with the base, changes asked, CI failing, a person to answer, ready to merge (`Update branch` first
   when it is approved and behind), no reviewer to wait on, bot threads. **Waiting on others**: a
   reviewer, or CI on an approved PR. **Drafts**, folded: click the heading to open them. A search or a quick filter
@@ -132,7 +159,7 @@ to show all. Esc empties the search, then the quick filter, then closes the card
 ### Change the reviewers
 
 Click a row's avatars or its dashed `+ Reviewer`, or press Shift+Enter on a selected row. The reviewers open in their
-own panel beside the card, where the click menu opens (top bar: left of the card; bottom bar: right of it). The click
+own panel beside the card, where the click menu opens (top bar: left of the card; bottom bar: right of it; board: beside its card). The click
 menu itself keeps browser, terminal, the row's fix when it has one (`r` Resolve conflicts, `u` Update branch),
 **Add a reviewer** (`a`: the reviewer panel with its login field open), and agents.
 
@@ -207,7 +234,7 @@ yet. `↻ behind` reads GitHub's `viewerCanUpdateBranch`, because GitHub reads m
 
 ## Development
 
-`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`). `herdr-app check mods/github-prs`
+`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`, `board`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
 Versions: every PR is a release. It raises `VERSION` in `main.js` (major, minor or patch: your call) and adds a
