@@ -1,5 +1,6 @@
 // Pure: the card's type-to-search. The card keeps the keyboard and builds the query from its own key
 // presses, because a text field would take ← and →, which open a PR's action menu.
+import { ticketWords } from "./jira.js";
 import { branchFor, fuzzy } from "./repo.js";
 
 export const cleanKey = (w) => `clean:${w.path}`;
@@ -40,6 +41,7 @@ export const narrow = (data, query, only = null, fold = false) => {
     review: keep("review", data.review),
     mine,
     other: keep("other", data.other),
+    ...(data.tickets ? { tickets: fuzzy(data.tickets, query, ticketWords) } : {}), // the board only, which has no quick filters
     fix: all.filter((p) => p.reasons?.length).length,
     ready: all.filter((p) => p.ready).length,
     ...(data.answer != null ? { answer: all.filter(answers).length, folded: all.length - mine.length } : {}),

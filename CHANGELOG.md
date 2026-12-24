@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.4.0 - 2026-12-24
+
+- **Jira tickets on the board:** connect Jira in ⚙ and two columns lead the board, **To do** and **In progress**: your
+  tickets that aren't done, and the ones you created that nobody is assigned to. A ticket leaves once a listed PR names
+  its key in the title or branch, as the PR's card takes over.
+- **Read a ticket on the board:** click it (or Enter) to see its description, sub-tasks and latest comments over the board.
+  `←` `→` go through the other tickets, `b` opens it in Jira.
+- **Read a PR on the board:** a click or Enter shows its description, with the action menu beside it. `←` `→` go through the
+  other PRs.
+- **Fixed:** Esc goes one step back (an open ticket, a menu, the search) instead of closing the whole card.
+- **Ship a ticket:** from there, pick an agent and a repo. It gets a fresh branch and worktree and starts
+  there: it shows you its plan and waits for your OK, does the work, opens a draft PR, and has a fresh agent review it and
+  fixes what holds. You merge. ⚙ sets whether it waits for your OK, and which agent reviews.
+- **Ship a ticket with sub-tasks, across repos:** a lead agent plans it, waits for your OK, starts one agent per repo in its own
+  worktree, has each PR reviewed, checks that the repos agree, and tells you the order to merge in. Or ship one sub-task.
+- **The agent's status** shows on the ticket's card, then on its PR's card, when the worktree was made by this mod.
+- A story is one card with its sub-tasks counted, and stays until every unfinished sub-task has a PR.
+- It signs in through your browser to Atlassian's MCP server, for read access only. Off until you connect it.
+
 ## v0.3.0 - 2026-12-24
 
 - **Board view, now the default:** the card opens as a kanban board with a column per stage: **To review**, **Needs a
