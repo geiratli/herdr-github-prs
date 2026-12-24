@@ -1,10 +1,12 @@
-// Pure: the card's board view. Every listed PR sits in one column, by the stage it is at.
+// Pure: the card's board view. Every listed PR and Jira ticket sits in one column, by the stage it is at.
 import { cleanKey } from "./search.js";
 
-// Left to right as a PR moves on. The `optional` columns are hidden while empty and come last, as a narrow window can
-// push the last ones off screen. `yours`: the column waits on you, so its count is tinted as on the chip; `go`: good news,
+// Left to right as a PR moves on. The `optional` columns are hidden while empty; the least urgent come last, as a
+// narrow window can push those off screen. `yours`: the column waits on you, so its count is tinted as on the chip; `go`: good news,
 // green. Together the tinted columns of my PRs hold what the chip counts as "your move".
 export const STAGES = [
+  { id: "todo", name: "To do", optional: true }, // these two: Jira tickets with no PR yet (lib/jira.js)
+  { id: "doing", name: "In progress", optional: true },
   { id: "asked", name: "To review", yours: true },
   { id: "ask", name: "Needs a reviewer", yours: true },
   { id: "wait", name: "In review" },
@@ -29,6 +31,7 @@ export const columnsOf = (data, finished) => {
   const pr = (p) => ({ kind: "pr", key: p.url, item: p });
   const items = (id) => id === "asked" ? data.review.map(pr) : id === "other" ? data.other.map(pr)
     : id === "clean" ? finished.map((w) => ({ kind: "clean", key: cleanKey(w), item: w }))
+    : id === "todo" || id === "doing" ? (data.tickets ?? []).filter((t) => t.stage === id).map((t) => ({ kind: "ticket", key: `ticket:${t.key}`, item: t }))
     : data.mine.filter((p) => stageOf(p) === id).map(pr);
   return STAGES.map((s) => ({ ...s, items: items(s.id) }));
 };

@@ -1,8 +1,9 @@
 // Impure: the GitHub Desktop-style picker's git work. Pick a repo from your git folders, pick a branch,
 // and it opens as a Herdr space nested under the repo's (each branch in its own worktree).
-import { exec, run, notify, spaces, panes, home, appHome } from "herdr";
+import { exec, run, notify, spaces, panes, home, appHome, shared, setShared } from "herdr";
 import { parseBranches, parseRepos, parseWorktrees, pullPlan, slugFromRemote, spaceCwd, spaceFor, worktreePath } from "./repo.js";
-import { currentLogin, prefs, rootsOf } from "./actions.js";
+import { KEY_WORKTREES, currentLogin, prefs, rootsOf } from "./actions.js";
+import { branchOf, shipTask } from "./ship.js";
 
 const MOD = "github-prs";
 export const KEY_BRANCH_REQ = `${MOD}.branch-request`; // the picker asks the bar (which lives on) to open a branch
@@ -104,6 +105,55 @@ export async function openBranch(repo, b) {
     if ((await fetchFresh(repo.path)) === null) notify({ title: `${label}: couldn't fetch origin`, body: "Opened as it is locally.", level: "warning", timeout: 8000 });
   } catch (e) {
     fail(`Can't open ${label}`, e?.message ?? e);
+  }
+}
+
+// ---------- ship a Jira ticket ----------
+
+export const KEY_SHIPS = `${MOD}.ships`; // ticket key → { path, branch, slug }: checkouts made for a ticket that has no PR yet
+export const ships = () => shared(KEY_SHIPS) ?? {};
+
+// A new branch and worktree for the ticket, from origin's default branch, and `agent` in it with shipTask. `reviewer`: the
+// agent that reviews its PR. The base must be fresh, so without a fetch it stops. True once the agent is started.
+export async function shipTicket(ticket, repo, agent, reviewer) {
+  const label = `${ticket.key} in ${repo.name}`;
+  try {
+    notify({ title: `Starting ${label}`, body: "Getting the latest from origin and making a worktree.", level: "info", timeout: 5000 });
+    const fetched = await fetchFresh(repo.path);
+    if (!fetched) return void fail(`Can't ship ${label}`, fetched === false ? "The repo has no origin remote, so there is nowhere for a PR." : "Couldn't fetch origin.");
+    const head = () => git(repo.path, ["rev-parse", "--abbrev-ref", "origin/HEAD"]);
+    let base = await head();
+    if (!base.ok) { await git(repo.path, ["remote", "set-head", "origin", "--auto"], 60_000); base = await head(); }
+    if (!base.ok) return void fail(`Can't ship ${label}`, "Couldn't tell origin's default branch.");
+    const branch = branchOf(ticket);
+    const path = worktreePath(home(), repo.name, branch, prefs().worktreeDir);
+    const add = await git(repo.path, ["worktree", "add", "--no-track", "-b", branch, path, base.out], 600_000);
+    if (!add.ok) return void fail(`Can't ship ${label}`, add.err); // an earlier try's branch is kept, never reused or reset
+    setShared(KEY_SHIPS, { ...ships(), [ticket.key]: { path, branch, slug: repo.slug } });
+    run("space.new", { folder: path, argv: agent.run, task: shipTask({ ticket, repo: repo.name, branch, base: base.out, path, ask: prefs().shipAsk, reviewer: reviewer.run, login: prefs().account }) });
+    return true;
+  } catch (e) {
+    fail(`Can't ship ${label}`, e?.message ?? e);
+  }
+}
+
+// The agent in a checkout, as its pane, or undefined. Its reviewer has no pane.
+export const agentIn = (path) => panes().find((p) => (p.status || p.program?.agent) && p.cwd && (p.cwd === path || p.cwd.startsWith(path + "/")));
+
+export function showCheckout(path) {
+  const agent = agentIn(path);
+  if (agent) run("agent.focus", { terminal: agent.terminal }); else show(path, [path]);
+}
+
+// Forget a ticket's checkout when it is gone, or when its PR is listed: from then on it is a PR's worktree, so it is
+// offered for cleanup once that PR is merged or closed (lib/actions.js finishedWorktrees).
+export async function tidyShips(prs) {
+  for (const [key, s] of Object.entries(ships())) {
+    const pr = prs.find((p) => p.headRef === s.branch && p.repo.toLowerCase() === s.slug);
+    if (!pr && (await exec("sh", ["-c", '[ -d "$1" ]', "_", s.path])).code === 0) continue;
+    if (pr) setShared(KEY_WORKTREES, { ...(shared(KEY_WORKTREES) ?? {}), [s.path]: { slug: pr.repo, number: pr.number, url: pr.url, label: `${pr.repo.split("/").pop()}#${pr.number}` } });
+    const { [key]: _gone, ...rest } = ships();
+    setShared(KEY_SHIPS, rest);
   }
 }
 

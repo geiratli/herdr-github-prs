@@ -9,22 +9,25 @@ import { View, div, svg, image } from "gpui-kit";
 import { Avatar, AvatarFallback, AvatarImage, Popover, Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
 import { exec, theme, appHome, props, shared, setShared, openOverlay, closeOverlay, knownAgents, pickFolder, nextCommand, spaces, panes, notify, settings } from "herdr";
 import { isNewer, parseList, summarize } from "./lib/model.js";
-import { KEY_ACTIVE, KEY_PREFS, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
+import { KEY_ACTIVE, KEY_PREFS, KEY_WORKTREES, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
 import { STAGES, arrowKey, columnsOf } from "./lib/board.js";
+import { ticketsOf } from "./lib/jira.js";
 import { Picker } from "./lib/picker.js";
-import { spaceCwd } from "./lib/repo.js";
+import { fuzzy, spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, startKey, typed } from "./lib/search.js";
 import { chunks, detailsQuery, fixOf, parseDetails, replyOf, resolveAgent, resolveTask, withFocus } from "./lib/focus.js";
 import { argvFor, canAskAgain, canRemove, enqueue, isLogin, parsePeople, peopleQuery, recentIn, slots, suggest, undo, withPending } from "./lib/reviewers.js";
-import { KEY_BRANCH_REQ, openBranch, pullCheckout, shownCheckout } from "./lib/branches.js";
+import { KEY_BRANCH_REQ, agentIn, listRepos, openBranch, pullCheckout, shipTicket, ships, showCheckout, shownCheckout, tidyShips } from "./lib/branches.js";
+import { AGENT, reposFor } from "./lib/ship.js";
 
 const MOD = "github-prs";
-const VERSION = "0.3.0";       // bump with each release tag; the card offers newer GitHub releases
+const VERSION = "0.4.0";       // bump with each release tag; the card offers newer GitHub releases
 const REPO = "geiratli/herdr-github-prs";
 const avatarPath = (login) => `data/${MOD}/avatars/${login}.png`;
 const KEY_REQ = `${MOD}.request`;  // the click menu asks the bar (which lives on) to do the work
 const KEY_BEAT = `${MOD}.menu-beat`;
 const KNOWN_AGENTS = "new-menu.agents"; // what Herdr's own new-tab menu last found, per machine ("" = this one)
+const REPOS_SHOWN = 8; // in a ticket's menu; typing filters the rest
 const EVERY_CHOICES = [1, 3, 5, 10, 30]; // minutes between fetches, as offered in settings
 const COOLDOWN = 15 * 1000;    // ms, manual refresh
 const PANEL_W = 600;
@@ -81,6 +84,8 @@ export default class GithubPrs extends View {
     this.accounts = [];    // gh logins on github.com, active first
     this.data = null;      // { review, mine, other, fix } once a fetch worked
     this.details = null;   // { me, byId }: each PR's reviewers, threads and base (lib/focus.js); null draws the rows as before
+    this.issues = null;    // Jira: helpers/jira.py's { sites, issues }, once connected in settings and read
+    this.jiraError = null; this.jiraBusy = false; this.signingIn = false;
     this.pending = [];     // reviewer changes from the row menu, waiting out their Undo or sent (lib/reviewers.js)
     this.people = new Map(); // repo → who can be asked to review there; loaded the first time the add field opens
     this.adding = null;    // the row menu's add field: the text typed so far, or null when it's closed
@@ -111,6 +116,7 @@ export default class GithubPrs extends View {
     this.only = null;      // a quick filter from a section's pill: "review", "mine", "fix", "ready", "answer" or "other"; also emptied on close
     this.foldDrafts = true; // My PRs grouped by turn: the Drafts group starts folded; a click on its heading opens it
     this.cleaning = new Set(); // worktree paths currently being removed (avoids double-triggering)
+    this.ticket = null;    // the Jira ticket whose menu is drawn on the board: { t, agent, repos, query }, `agent` once picked
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
     this.at = 0;           // highlighted row in that menu
     this.atId = null;      // and its id, so the highlight follows the row when the list changes (syncAt)
@@ -177,7 +183,7 @@ export default class GithubPrs extends View {
   // The PR card draws above dialogs, so it closes first.
   closeCard(cx) {
     this.seq++; this.over = { trigger: false, card: false };
-    this.open = false; this.kbd = false; this.panel = "list"; this.menuPr = null;
+    this.open = false; this.kbd = false; this.panel = "list"; this.menuPr = null; this.ticket = null;
     cx?.notify();
   }
 
@@ -221,7 +227,7 @@ export default class GithubPrs extends View {
 
   setView(view, cx) {
     setShared(KEY_PREFS, { ...prefs(), view });
-    this.only = null; this.menuPr = null; this.revPr = null; this.adding = null; // the board has no quick filters
+    this.only = null; this.menuPr = null; this.ticket = null; this.revPr = null; this.adding = null; // the board has no quick filters
     if (!this.flat().some((x) => x.key === this.selKey)) this.selKey = startKey(this.flat(), this.here); // a draft the list folds away
     cx.notify();
   }
@@ -229,7 +235,7 @@ export default class GithubPrs extends View {
   toggleKeyboard(cx) {
     if (this.open && this.kbd) return this.closeKeyboard(cx);
     this.kbd = true; this.open = true; this.panel = "list";
-    this.menuPr = null; this.revPr = null; this.adding = null; // not every close clears these: each open starts on the list
+    this.menuPr = null; this.ticket = null; this.revPr = null; this.adding = null; // not every close clears these: each open starts on the list
     this.selKey = startKey(this.flat(), this.here);
     this.reveal();
     this.grab(cx);
@@ -242,12 +248,12 @@ export default class GithubPrs extends View {
     for (const ms of [80, 300, 700]) cx.timer.after(ms, () => { if (this.open && this.panel === "list" && !this.menuUp() && !this.handle.is_focused()) this.handle.focus(); });
   }
 
-  closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; this.revPr = null; this.adding = null; cx.notify(); }
+  closeKeyboard(cx) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; this.ticket = null; this.revPr = null; this.adding = null; cx.notify(); }
 
   // The search and the quick filter narrow the list and select the first match; the arrows, Enter and Esc work as before.
   // Like a click in the card, this keeps a card opened by hover open until Esc or a click outside.
   narrowTo(query, only, cx) {
-    this.query = query; this.only = only; this.kbd = true; this.menuPr = null; this.revPr = null;
+    this.query = query; this.only = only; this.kbd = true; this.menuPr = null; this.ticket = null; this.revPr = null;
     this.selKey = this.flat()[0]?.key ?? null;
     if (this.isBoard()) this.reveal(); else this.scroll.scroll_to_item(0);
     cx.notify();
@@ -255,10 +261,11 @@ export default class GithubPrs extends View {
 
   onKey(e, cx) {
     if (e.key === "enter" && e.modifiers?.shift) return this.reviewersKey(cx); // in case Shift+Enter arrives as a key press too
-    const q = this.menuPr || this.revPr ? null : typed(this.query, e);
+    const q = this.menuPr || this.revPr || this.ticket ? null : typed(this.query, e);
     if (q !== null) return this.narrowTo(q, this.only, cx);
     if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
     if (this.menuPr) return this.menuKey(e, cx);
+    if (this.ticket) return this.ticketKey(e, cx);
     if (this.revPr) return this.revKey(e, cx);
     const list = this.flat();
     const i = list.findIndex((x) => x.key === this.selKey);
@@ -275,6 +282,9 @@ export default class GithubPrs extends View {
     } else if (i >= 0 && list[i].kind === "clean" && e.key === "enter") {
       if (!this.kbd) { this.kbd = true; return cx.notify(); } // it removes, so a card opened by hover shows the selection first
       return this.clean(list[i].item, cx);
+    } else if (i >= 0 && list[i].kind === "ticket" && e.key === "enter") {
+      this.kbd = true;
+      this.ticketFor(list[i].item, cx);
     } else if (i >= 0 && list[i].kind === "pr" && (e.key === "enter" || e.key === (this.top ? "left" : "right"))) {
       this.kbd = true;
       this.menuFor(list[i].item, cx); // the arrow toward the side the menu opens on, or Enter
@@ -289,7 +299,7 @@ export default class GithubPrs extends View {
   drawsMenu() { return this.top || this.isBoard(); }
   menuFor(pr, cx) {
     if (!this.drawsMenu()) return this.openMenu(pr, this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN, (this.vh || 800) - 60, 28);
-    this.menuPr = pr; this.revPr = null; this.at = 0; this.atId = null; this.adding = null;
+    this.menuPr = pr; this.ticket = null; this.revPr = null; this.at = 0; this.atId = null; this.adding = null;
     // the cached list shows at once; Herdr's fresh one replaces it
     knownAgents().then((a) => { this.agents = a; cx.notify(); }).catch(() => {});
     cx.notify();
@@ -346,6 +356,78 @@ export default class GithubPrs extends View {
 
   sideBacks() { return this.isBoard() ? ["left", "right", "escape"] : ["right", "escape"]; } // the keys that leave a menu drawn in the card
 
+  // ---------- a ticket's menu ----------
+
+  // Open it, go to the agent already on it, or ship it: pick an agent, then the repo. A story ships one sub-task at a time.
+  ticketFor(t, cx) {
+    this.menuPr = null; this.revPr = null; this.at = 0;
+    this.ticket = { t, card: this.selKey, agent: null, repos: null, query: "" };
+    knownAgents().then((a) => { this.agents = a; cx.notify(); }).catch(() => {});
+    cx.notify();
+  }
+
+  ticketRows(t) {
+    const k = this.ticket;
+    const glyph = (g) => div().w(14).text_color(t.foreground).child(g);
+    if (k.agent) return fuzzy(k.repos ?? [], k.query, (r) => r.name).slice(0, REPOS_SHOWN)
+      .map((r) => ({ id: `gp-repo-${r.path}`, icon: svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.muted), name: r.name, hint: "", run: (cx) => this.ship(r, cx) }));
+    const at = ships()[k.t.key]?.path;
+    const open = { id: "gp-ticket-open", icon: glyph("\u2197"), name: "Open in Jira", hint: "b", run: (cx) => { exec("open", [k.t.url]).catch(() => {}); this.closeKeyboard(cx); } };
+    if (at) return [{ id: "gp-ticket-go", icon: glyph("\u2192"), name: agentIn(at) ? "Go to its agent" : "Open its checkout", hint: "g", run: (cx) => { this.closeKeyboard(cx); showCheckout(at); } }, open];
+    if (k.t.left?.length) return [open, ...k.t.left.map((s) => ({ id: `gp-sub-${s.key}`, group: true, icon: glyph(ships()[s.key] ? "\u2192" : "\u00b7"), name: s.title, hint: "",
+      run: (cx) => { this.ticket = { ...k, t: { ...s, url: k.t.url.replace(k.t.key, s.key) } }; this.at = 0; cx.notify(); } }))];
+    return [open, ...this.agents.filter((a) => a.installed).map((a, i) => ({ id: `gp-ship-${a.key}`, group: true, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name, hint: i < 9 ? String(i + 1) : "",
+      run: (cx) => this.shipWith(a, cx) }))];
+  }
+
+  ticketChildren(rows, t) {
+    const k = this.ticket;
+    const row = (r, i) => this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected));
+    const dim = (text) => div().px(9).pt(6).pb(4).text_size(11).text_color(t.dim).truncate().child(text);
+    const n = k.agent ? 0 : rows.filter((r) => !r.group).length;
+    const heading = k.agent ? (k.query ? `Repo: ${k.query}` : "In which repo? Type to filter") : k.t.left?.length ? "Ship a sub-task" : "Ship it with";
+    return [dim(`${k.t.key} \u00b7 ${k.t.title}`), ...rows.slice(0, n).map(row),
+      ...(k.agent || rows.length > n ? [dim(heading)] : []),
+      ...(k.agent && !rows.length ? [dim(!k.repos ? "Looking for your repos\u2026" : "No repo matches. Git folders are set in \u2699")] : []),
+      v_flex().id("gp-ticket-rows").flex_1().min_h(0).overflow_y_scrollbar().children(rows.slice(n).map((r, i) => row(r, i + n)))];
+  }
+
+  ticketKey(e, cx) {
+    const k = this.ticket;
+    const rows = this.ticketRows(theme());
+    const text = k.agent ? typed(k.query, e) : null;
+    if (e.key === "down" || e.key === "up") { if (rows.length) this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length; }
+    else if (e.key === "enter") return rows[this.at]?.run(cx);
+    else if (text !== null) { k.query = text; this.at = 0; }
+    else if (k.agent && e.key === "escape") { k.agent = null; k.query = ""; this.at = 0; } // back to the agents
+    else if (this.sideBacks().includes(e.key)) this.ticket = null;
+    else { const r = rows.find((x) => x.hint && x.hint === e.key); if (r) return r.run(cx); }
+    cx.notify();
+  }
+
+  shipWith(agent, cx) {
+    const k = this.ticket;
+    k.agent = agent; k.query = ""; this.at = 0;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try { k.repos = reposFor(k.t, await listRepos()); } catch { k.repos = []; }
+      cx.notify();
+    });
+  }
+
+  ship(repo, cx) {
+    const { t, agent } = this.ticket;
+    this.closeKeyboard(cx);
+    if (this.fixing.has(t.key)) return; // a second press while the worktree is made
+    this.fixing.add(t.key);
+    const reviewer = this.agents.find((a) => a.installed && a.key === prefs().reviewer) ?? agent;
+    cx.spawn(async (cx) => {
+      await shipTicket(t, repo, agent, reviewer);
+      this.fixing.delete(t.key);
+      this.apply(); cx.notify();
+    });
+  }
+
   revKey(e, cx) {
     const rev = this.revMenu(this.revPr);
     if (!rev || this.revKeys(e, this.revRows(rev), rev, this.sideBacks(), cx) === "back") { this.revPr = null; this.adding = null; }
@@ -391,7 +473,7 @@ export default class GithubPrs extends View {
       cx.timer.after(OPEN_DELAY, (cx) => {
         if (seq !== this.seq || !over()) return;
         this.open = true;
-        this.menuPr = null; this.revPr = null; this.adding = null; // as toggleKeyboard
+        this.menuPr = null; this.ticket = null; this.revPr = null; this.adding = null; // as toggleKeyboard
         this.selKey = startKey(this.flat(), this.here); // the hidden selection is a PR, so stray Enters can't remove a worktree
         this.reveal();
         this.grab(cx); cx.notify();
@@ -417,6 +499,7 @@ export default class GithubPrs extends View {
   apply() {
     if (!this.reply) return;
     this.data = withFocus(summarize(this.reply, prefs(), prefs().sort), this.details, Date.now(), prefs().sort);
+    if (prefs().jira && this.issues) this.data.tickets = ticketsOf(this.issues.issues, [...this.data.review, ...this.data.mine, ...this.data.other], ships());
     const urls = new Set([...this.data.review, ...this.data.mine, ...this.data.other].map((p) => p.url));
     return urls;
   }
@@ -441,7 +524,52 @@ export default class GithubPrs extends View {
   // Who the card is showing: the chosen login, else gh's active one.
   login() { return prefs().account || this.accounts[0] || "the active gh account"; }
 
+  // ---------- Jira ----------
+
+  // helpers/jira.py, which holds the sign-in. → what it printed; a failure throws its one line, `ended` when signed out.
+  async jira(command, timeout) {
+    const r = await exec("python3", [`${appHome()}/mods/${MOD}/helpers/jira.py`, command], { timeout });
+    if (r.code !== 0) throw Object.assign(new Error((r.stderr || "Jira failed").trim().split("\n").pop()), { ended: r.code === 3 });
+    return r.stdout;
+  }
+
+  fetchJira(cx) {
+    if (!prefs().jira || this.jiraBusy) return;
+    this.jiraBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        this.issues = JSON.parse(await this.jira("issues", 90000));
+        this.jiraError = null;
+      } catch (e) { // the old tickets stay
+        this.jiraError = `Jira: ${e?.message ?? e}${e?.ended ? ". Connect again in ⚙" : ""}`;
+      }
+      this.jiraBusy = false;
+      this.apply(); cx.notify();
+    });
+  }
+
+  connectJira(cx) {
+    if (this.signingIn) return;
+    this.signingIn = true; this.jiraError = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.jira("login", 300000);
+        setShared(KEY_PREFS, { ...prefs(), jira: true });
+        this.fetchJira(cx);
+      } catch (e) { this.jiraError = `Jira: ${e?.message ?? e}`; }
+      this.signingIn = false; cx.notify();
+    });
+  }
+
+  disconnectJira(cx) {
+    setShared(KEY_PREFS, { ...prefs(), jira: false });
+    this.issues = null; this.jiraError = null;
+    this.jira("logout", 30000).catch(() => {});
+    this.apply(); cx.notify();
+  }
+
   fetch(cx) {
+    this.fetchJira(cx);
     if (this.busy) return;
     this.busy = true;
     this.fetchedAt = Date.now();
@@ -455,6 +583,8 @@ export default class GithubPrs extends View {
         this.error = null;
         cx.notify(); // the rows show now; their details follow
         await this.fetchDetails(cx);
+        await tidyShips(this.data.mine);
+        this.apply(); // a ticket whose checkout is gone moves back
         const a = await exec("sh", [`${mod}/accounts.sh`]).catch(() => null);
         if (a?.code === 0) this.accounts = a.stdout.split("\n").map((x) => x.trim()).filter(Boolean);
         this.loadAvatars(this.accounts, cx);
@@ -626,7 +756,7 @@ export default class GithubPrs extends View {
 
   // Shift+Enter on a selected PR row: its reviewers. Bound like Enter, since the card never sees Enter as a key press.
   reviewersKey(cx) {
-    if (this.menuPr || this.revPr) return;
+    if (this.menuPr || this.revPr || this.ticket) return;
     const sel = this.flat().find((x) => x.key === this.selKey);
     if (sel?.kind === "pr") this.reviewersFor(sel.item, cx);
   }
@@ -634,7 +764,7 @@ export default class GithubPrs extends View {
   reviewersFor(pr, cx) {
     if (!this.reviewersOf(pr)) return; // no details yet: nothing to list
     if (!this.drawsMenu()) return this.openRevPopup(pr, (this.cardLeft ?? (this.vw || 1200) - PANEL_W - CARD_MARGIN) + PANEL_W, (this.vh || 800) - 60, 28);
-    this.kbd = true; this.menuPr = null; this.revPr = pr; this.at = 0; this.atId = null; this.adding = null;
+    this.kbd = true; this.menuPr = null; this.ticket = null; this.revPr = pr; this.at = 0; this.atId = null; this.adding = null;
     cx.notify();
   }
 
@@ -744,14 +874,14 @@ export default class GithubPrs extends View {
       .child(Popover.new("gp-panel").anchor(this.top ? "top_right" : "bottom_right")
         .open(this.open).overlay_closable(!this.menuUp())
         .on_open_change((open, cx) => { if (!open && (this.menuUp() || Date.now() < this.keepOpenUntil)) return; // a press in the click menu is "outside" to the card
-          this.open = open; if (!open) { this.panel = "list"; this.kbd = false; this.menuPr = null; } cx.notify(); })
+          this.open = open; if (!open) { this.panel = "list"; this.kbd = false; this.menuPr = null; this.ticket = null; } cx.notify(); })
         .trigger(div().id("gp-trigger").on_hover((on, cx) => this.hover("trigger", on, cx)).child(content))
         .content((this.panel === "settings" ? this.settings(t) : this.panel === "accounts" ? this.accountsPanel(t) : this.isBoard() ? this.card(t) : this.withSide(t)).on_hover((on, cx) => this.hover("card", on, cx))));
   }
 
   // ---------- hover card ----------
 
-  // The row menu or reviewer panel drawn in the card's popover: its PR, height and box. Null when neither is open, or
+  // The row menu or reviewer panel drawn in the card's popover: its card's key, height and box. Null when neither is open, or
   // the PR's details went (an account switch).
   sideBox(t) {
     const box = (id, h, kids) => v_flex().id(id).h(h).p(5).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
@@ -759,12 +889,17 @@ export default class GithubPrs extends View {
     if (this.menuPr) {
       const rows = this.inlineMenuRows(t);
       const h = menuHeight(rows.length);
-      return { pr: this.menuPr, h, el: box("gp-inline-menu", h, this.menuChildren(this.menuPr, rows, t)) };
+      return { key: this.menuPr.url, h, el: box("gp-inline-menu", h, this.menuChildren(this.menuPr, rows, t)) };
+    }
+    if (this.ticket) {
+      const rows = this.ticketRows(t);
+      const h = menuHeight(this.ticket.agent ? REPOS_SHOWN : rows.length); // one height while the repo filter is typed
+      return { key: this.ticket.card, h, el: box("gp-ticket-menu", h, this.ticketChildren(rows, t)) };
     }
     const rev = this.revPr && this.revMenu(this.revPr);
     if (!rev) return null;
     const h = revPanelH(rev.slots);
-    return { pr: this.revPr, h, el: box("gp-rev-panel", h, this.reviewerPanel(this.revPr, this.revRows(rev), rev, t)) };
+    return { key: this.revPr.url, h, el: box("gp-rev-panel", h, this.reviewerPanel(this.revPr, this.revRows(rev), rev, t)) };
   }
 
   // The list with that box on its left: the popover is anchored at its right edge, so the card stays put.
@@ -773,7 +908,7 @@ export default class GithubPrs extends View {
     const side = this.sideBox(t);
     if (!side) return card;
     const width = Math.max(200, Math.min(MENU_W, Math.round((this.vw || 1200) - PANEL_W - CARD_MARGIN - 16)));
-    const y = LIST_TOP + (this.rowY.get(side.pr.url) ?? 0); // level with the row, kept inside the card's height
+    const y = LIST_TOP + (this.rowY.get(side.key) ?? 0); // level with the row, kept inside the card's height
     const mt = Math.max(0, this.cardH ? Math.min(y, this.cardH - side.h) : y);
     return h_flex().gap(8).items_start().child(side.el.mt(mt).w(width)).child(card);
   }
@@ -1101,7 +1236,7 @@ export default class GithubPrs extends View {
             .child(div().min_w(0).truncate().text_size(11).font_semibold().text_color(n ? t.foreground : t.dim).child(c.name))
             .child(div().flex_none().px(5).h(16).flex().items_center().rounded(5).text_size(10.5).text_color(on ? color : t.dim).when(on, (e) => e.bg(color + "26")).child(String(n))))
           .child(v_flex().id(`gp-cards-${c.id}`).track_scroll(this.colScroll[c.id]).flex_1().min_h(0).gap(4).overflow_y_scroll()
-            .children(c.items.map((x) => (x.kind === "clean" ? this.cleanCard(x, t) : this.prCard(x.item, c.id, t)))));
+            .children(c.items.map((x) => (x.kind === "clean" ? this.cleanCard(x, t) : x.kind === "ticket" ? this.ticketCard(x, t) : this.prCard(x.item, c.id, t)))));
       }));
   }
 
@@ -1109,6 +1244,8 @@ export default class GithubPrs extends View {
     return v_flex().id(`gp-card-${key}`).flex_none().w_full().p(7).gap(4).rounded(6).border(1).bg(t.popover).cursor_pointer()
       .border_color(this.kbd && key === this.selKey ? t.accent : t.border).hover((s) => s.bg(t.hover));
   }
+
+  cardTitle(title, t) { return div().max_h(48).line_height("16px").overflow_hidden().whitespace_normal().text_color(t.foreground).child(title); } // three lines
 
   // A PR on the board: what a row has, stacked. The step is left out where the column already says it.
   prCard(p, stage, t) {
@@ -1121,11 +1258,32 @@ export default class GithubPrs extends View {
       .child(h_flex().gap(8).items_center().text_size(11).text_color(t.dim).children(this.prMarks(p, t))
         .child(h_flex().flex_1().min_w(0)
           .child(div().min_w(0).truncate().child(p.repo.split("/").pop())).child(div().flex_none().child(`#${p.number}`))))
-      .child(div().max_h(48).line_height("16px").overflow_hidden().whitespace_normal().text_color(t.foreground).child(p.title)) // three lines
+      .child(this.cardTitle(p.title, t))
       .child(h_flex().flex_wrap().gap(6).items_center().overflow_hidden()
         .when(!!p.focus, (e) => e.children(this.metaBits(p, stage === "asked" ? "review" : stage, t)))
-        .children(this.tagPills(p, tags, t)))
+        .children(this.tagPills(p, tags, t))
+        .children(this.agentPill(Object.entries(shared(KEY_WORKTREES) ?? {}).find(([, w]) => w.url === p.url)?.[0], t)))
       .when(!!p.focus, (e) => e.child(this.focusChips(p, withPending(p.focus.reviewers, this.pending, p.url), t).w_full()));
+  }
+
+  // A Jira ticket with no PR yet: a press or Enter opens its menu. With an agent on it (or on a sub-task), the card says how that goes.
+  ticketCard({ key, item: k }, t) {
+    const parts = [k.subs.length && `${k.subs.length} sub-task${k.subs.length === 1 ? "" : "s"}`, k.inPr && `${k.inPr} in PR`, k.done && `${k.done} done`].filter(Boolean);
+    return this.boardCard(key, t).tooltip(`${k.title}\n${k.key}${k.subs.map((s) => `\n${s.category === "done" ? "✓" : "·"} ${s.title}`).join("")}`)
+      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.handle.focus(); this.kbd = true; this.selKey = key; this.ticketFor(k, cx); })
+      .child(h_flex().gap(6).text_size(11).text_color(t.dim).child(div().flex_none().child(k.key)).child(div().min_w(0).truncate().child(k.type)))
+      .child(this.cardTitle(k.title, t))
+      .child(h_flex().flex_wrap().gap(6).items_center()
+        .children([k, ...k.left].flatMap((s) => this.agentPill(ships()[s.key]?.path, t)))
+        .when(k.stage === "doing" && k.category !== "new", (e) => e.child(pill(k.status, t.dim, t)))
+        .when(!k.assigned, (e) => e.child(pill("Unassigned", t.ansi3 ?? t.done, t)))
+        .when(parts.length > 0, (e) => e.child(div().text_size(10.5).text_color(t.dim).child(parts.join(" · ")))));
+  }
+
+  // How the agent in a checkout is doing, as a pill; nothing without one.
+  agentPill(path, t) {
+    const a = AGENT[path && agentIn(path)?.status];
+    return a ? [pill(a.word, a.wait ? t.blocked : (t.ansi4 ?? t.accent), t)] : [];
   }
 
   cleanCard({ key, item: w }, t) {
@@ -1139,8 +1297,8 @@ export default class GithubPrs extends View {
   placeSide(cols, t) {
     const side = this.sideBox(t);
     if (!side) return null;
-    const at = Math.max(0, cols.findIndex((c) => c.items.some((x) => x.key === side.pr.url)));
-    const before = cols[at].items.slice(0, Math.max(0, cols[at].items.findIndex((x) => x.key === side.pr.url)));
+    const at = Math.max(0, cols.findIndex((c) => c.items.some((x) => x.key === side.key)));
+    const before = cols[at].items.slice(0, Math.max(0, cols[at].items.findIndex((x) => x.key === side.key)));
     const left = 11 + cols.slice(0, at).reduce((x, c) => x + c.w + COL_GAP, 0) - this.scroll.offset().x; // 11: the card's padding and border
     const right = left + cols[at].w + 4;
     const x = right + MENU_W + 8 <= this.boardW() ? right : left - MENU_W - 4;
@@ -1159,7 +1317,7 @@ export default class GithubPrs extends View {
       .child(svg("mods/workspace-chrome/search.svg").size(12).flex_none().text_color(t.dim))
       .child(h_flex().flex_1().min_w(0).items_center()
         .when(!!this.query, (e) => e.child(div().min_w(0).truncate().whitespace_nowrap().text_color(t.foreground).child(this.query)))
-        .when(!this.menuPr && !this.menuUp(), (e) => e.child(div().flex_none().w(1).h(14).bg(t.accent))) // the caret
+        .when(!this.menuPr && !this.ticket && !this.menuUp(), (e) => e.child(div().flex_none().w(1).h(14).bg(t.accent))) // the caret
         .when(!this.query, (e) => e.child(div().ml(2).truncate().text_color(t.dim).child("Type to search"))));
   }
 
@@ -1175,7 +1333,7 @@ export default class GithubPrs extends View {
       .on_action("gp-reviewers", (_e, cx) => this.reviewersKey(cx))
       .on_mouse_down("left", (_e, cx) => { // a click in the card also hands it the arrow keys (and keeps it open until Esc or a click outside)
         if (!this.kbd) { this.kbd = true; this.selKey ??= this.flat()[0]?.key ?? null; }
-        if (board) { this.menuPr = null; this.revPr = null; this.adding = null; } // a press beside the menu closes it
+        if (board) { this.menuPr = null; this.ticket = null; this.revPr = null; this.adding = null; } // a press beside the menu closes it
         this.handle.focus(); cx.notify();
       });
     this.partOf.clear(); this.keyOf.clear(); this.rowY.clear(); this.cursor = 0; this.seen = 0;
@@ -1193,14 +1351,14 @@ export default class GithubPrs extends View {
         iconButton(`gp-view-${view}`, view, name, (cx) => this.setView(view, cx), t).when(prefs().view === view, (e) => e.bg(t.selected)))))
       .child(iconButton("gp-settings", "gear", "Settings", (cx) => { this.panel = "settings"; cx.notify(); }, t));
     const foot = h_flex().gap(8).items_center().px(2)
-      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(this.error ? (t.ansi1 ?? t.blocked) : t.dim)
-        .child(this.error ?? (d ? `Updated ${new Date(this.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · click a PR to open it` : "Loading…")))
+      .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(this.error || this.jiraError ? (t.ansi1 ?? t.blocked) : t.dim)
+        .child(this.error ?? this.jiraError ?? (d ? `Updated ${new Date(this.fetchedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · click a PR to open it` : "Loading…")))
       .child(iconButton("gp-refresh", "refresh", cooling ? "Refreshing…" : "Refresh now", (cx) => { this.fetch(cx); cx.notify(); }, t, !cooling));
     body.child(head).child(rule(t));
     if (d && board) {
       const cols = this.boardCols();
       const none = narrowed && !cols.some((c) => c.items.length);
-      body.child(none ? div().h(BOARD_H).px(6).text_color(t.dim).truncate().child(`No PRs match "${this.query.trim()}".`) : this.board(cols, t)).child(rule(t)).child(foot);
+      body.child(none ? div().h(BOARD_H).px(6).text_color(t.dim).truncate().child(`Nothing matches "${this.query.trim()}".`) : this.board(cols, t)).child(rule(t)).child(foot);
       return body.when(!none, (e) => e.children([this.placeSide(cols, t)].filter(Boolean))); // last, so it is drawn over the columns
     }
     if (d) {
@@ -1289,6 +1447,14 @@ export default class GithubPrs extends View {
     const roots = rootsOf(currentLogin());
     const label = (text) => div().px(2).pt(4).text_size(10.5).font_semibold().text_color(t.dim).child(text.toUpperCase());
     const hint = (text) => div().px(2).text_size(11).text_color(t.dim).child(text);
+    const link = (id, text, color, go) => div().id(id).px(8).h(28).flex().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).text_color(color)
+      .on_click((_e, cx) => go(cx)).child(text);
+    const choices = (name, list, now, set) => h_flex().gap(4).flex_wrap().children(list.map(([v, text]) =>
+      div().id(`gp-${name}-${v}`).px(8).h(26).rounded(6).flex().items_center().cursor_pointer()
+        .border(1).border_color(now === v ? t.accent : t.border).hover((s) => s.bg(t.hover))
+        .when(now === v, (e) => e.bg(t.selected).text_color(t.foreground))
+        .on_click((_e, cx) => { setShared(KEY_PREFS, { ...prefs(), ...set(v) }); cx.notify(); })
+        .child(text)));
     const field = (state) => div().px(8).h(28).flex().items_center().rounded(6).border(1).border_color(t.border).bg(t.raised).child(Input.new(state));
     return v_flex().id("gp-body").w(PANEL_W).p(12).gap(8).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
@@ -1315,6 +1481,18 @@ export default class GithubPrs extends View {
       .child(field(this.includeInput))
       .child(hint("Never show these"))
       .child(field(this.excludeInput))
+      .child(rule(t))
+      .child(label("Jira"))
+      .child(hint(this.jiraError ?? (prefs().jira ? `Connected${this.issues ? ` to ${this.issues.sites.join(", ")}` : ""}, read-only. Tickets show on the board until they have a PR.`
+        : "Shows your tickets on the board until they have a PR. Signs in through your browser, read-only.")))
+      .child(h_flex().gap(4)
+        .when(!prefs().jira || !!this.jiraError, (e) => e.child(link("gp-jira-on", this.signingIn ? "Waiting for your browser…" : prefs().jira ? "Connect again…" : "Connect Jira…", t.accent, (cx) => this.connectJira(cx))))
+        .when(!!prefs().jira, (e) => e.child(link("gp-jira-off", "Disconnect", t.dim, (cx) => this.disconnectJira(cx)))))
+      .when(!!prefs().jira, (e) => e
+        .child(hint("Shipping a ticket: when may the agent start to change things?"))
+        .child(choices("ship", [[true, "After my OK on its plan"], [false, "Right away"]], prefs().shipAsk, (v) => ({ shipAsk: v })))
+        .child(hint("Who reviews its PR? Another agent sends the code to that agent's provider too."))
+        .child(choices("reviewer", [["", "Same agent, fresh"], ...this.agents.filter((a) => a.installed).map((a) => [a.key, a.name])], prefs().reviewer, (v) => ({ reviewer: v }))))
       .child(rule(t))
       .child(label("Worktree folder"))
       .child(hint("Where new PR checkouts go, as <folder>/<repo>/<branch>. Existing worktrees stay where they are."))
@@ -1424,7 +1602,7 @@ export default class GithubPrs extends View {
     } else if (req && req.at !== this.seenReq) {
       this.seenReq = req.at;
       this.pinMenu = false;
-      if (this.kbd) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; this.revPr = null; }
+      if (this.kbd) { this.kbd = false; this.open = false; this.panel = "list"; this.menuPr = null; this.ticket = null; this.revPr = null; }
       this.touch(cx);
       if (req.browser) exec("open", [req.pr.url]).catch(() => {});
       else if (req.fix) this.runFix(req.pr, req.fix, cx);

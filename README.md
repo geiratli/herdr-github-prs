@@ -4,7 +4,7 @@ A [Herdr](https://herdr.dev) **desktop app** mod: a top-bar chip with counts of 
 attention, and a hover card listing them. Click a PR to open it in a browser, a terminal or a coding agent,
 in a git worktree made for its branch.
 
-![The card as a board, a column per stage](preview-board.png)
+![The card as a board: Jira tickets first, then a column per PR stage](preview-board.png)
 
 The list view, with the chip and the click menu:
 
@@ -16,6 +16,8 @@ The list view, with the chip and the click menu:
   and look of Herdr's own **Needs you** on an agent.
 - **Board or list:** the card opens as a board with a column per stage; two icons at its top switch to the list and back
   (below).
+- **Jira tickets** (optional): your tickets with no PR yet lead the board, and **Ship** starts an agent on one in a fresh
+  branch and worktree (below).
 - **Rows:** each PR shows where it merges (`→ release 12-11`, dim when it is the repo's usual base; `on #41` when
   it is stacked on another listed PR), its open review threads, and its reviewers with their verdicts (below).
 - **Click menu:** open in browser, a terminal in the checkout, or an agent. If that agent is already running in
@@ -56,6 +58,7 @@ remote are never fetched (the picker says "No origin remote").
 - Herdr desktop app (tested with 0.1.14). Needs Herdr's shipped `workspace-chrome` mod (for its branch, folder and search icons).
 - [`gh`](https://cli.github.com) logged in (2.40+ for the account picker; one with `gh pr update-branch` for
   **Update branch**), and `git`.
+- **Ship** needs the agent to have Jira tools of its own (Atlassian's MCP server, say), and `hc`, which comes with Herdr.
 - **Resolve conflicts** needs a Herdr whose `space.new` and `tab.new` take an agent's first message (`task`); 0.1.21 does.
 - macOS is the only platform tested. The helpers are POSIX `sh`; opening a URL uses `open`.
 
@@ -111,6 +114,7 @@ and ←, → or Esc closes them. The board has no quick filters: its columns do 
 
 | Column | What is in it |
 |---|---|
+| **To do**, **In progress** | Jira tickets with no PR yet, once you connect Jira (below) |
 | **To review** | reviews asked of you |
 | **Needs a reviewer** | your PRs with nobody left to wait on: nobody asked yet, or everyone asked has only commented |
 | **In review** | your PRs waiting on a reviewer, or on CI once approved |
@@ -121,6 +125,38 @@ and ←, → or Esc closes them. The board has no quick filters: its columns do 
 A tinted count is a column that waits on you, as on the chip (green: ready to merge). Before the reviewers load, the
 columns go by review status and CI alone. An empty column is narrow, and a narrow window scrolls the board sideways.
 The **Sort** setting orders the cards within a column. The card remembers whether you last used the board or the list.
+
+### Jira tickets
+
+⚙ → **Connect Jira…** opens your browser to sign in to Atlassian. From then on the board also shows the Jira tickets that
+aren't done and are assigned to you, or that you created and nobody is assigned to (those wait in **To do**, marked
+`Unassigned`). A click or Enter opens a ticket's menu: open it in Jira (`b`), or ship it.
+
+- **A ticket leaves when its PR arrives:** a listed PR that has the ticket's key in its title or branch (`[ACME-12] …`,
+  `acme-12-fix-login`) takes over.
+- **Sub-tasks** are counted on their story's card (`3 sub-tasks · 1 in PR · 1 done`). The story leaves once every
+  unfinished sub-task has a PR. A sub-task gets its own card only when its story isn't yours. Epics are left out.
+- **In progress** goes by Jira's status category, or by a sub-task that has started. The card shows the ticket's own status.
+- The list view has no tickets.
+
+### Ship a ticket
+
+<img src="preview-ship.png" width="480" alt="A ticket's menu on the board: open it in Jira, or ship it with an agent">
+
+Pick an agent in the ticket's menu, then the repo (the one the ticket's title names comes first; type to filter). The mod
+fetches origin, makes a new branch (`ACME-12-fix-login`) from its default branch in a new worktree, opens it as a space and
+starts the agent there with this task:
+
+1. Read the ticket with its own Jira tools and the code, and **show you a plan. It waits for your OK** (⚙ can turn that off).
+2. Move the ticket to in progress, do the work with tests, push, and open a **draft PR** with the ticket's key in its title.
+3. Have a **fresh agent review it** (the same kind, or the one you choose in ⚙), check each finding, fix the ones that hold,
+   and have it look again, two rounds at most.
+4. Report what was found, fixed and not tested. You review and merge; it is told never to merge.
+
+The card shows how the agent is doing (`Agent working`, `Agent needs you`, `Agent finished`, `Agent waiting`), first on the
+ticket and then on its PR. The menu of a shipped ticket goes to its agent. A story ships one sub-task at a time. An existing
+branch is never reused: Ship stops and says so. The steps are instructions to the agent, not limits the mod can enforce; what
+it may run is up to the agent's own permission settings.
 
 ## What a row tells you
 
@@ -182,6 +218,7 @@ footer says why.
 - **Sort:** needs attention first, grouped by whose turn (default), recent activity, or grouped by repo.
 - **Refresh:** 1, 3 (default), 5, 10 or 30 minutes.
 - **Filter:** only show, or never show, listed orgs or repos (`acme, acme/widgets`).
+- **Jira:** connect or disconnect your tickets on the board.
 - **Git folders:** where your repos live, per account, searched three levels deep. Folders of open spaces are
   always searched too.
 
@@ -200,6 +237,11 @@ Community mod managers flag mods that run programs, so, plainly:
   an hour), plus
   `gh auth status`, and one `gh pr view` per worktree it created whose PR is no longer listed. The first time the
   add-reviewer field opens for a repo, one more call lists who can review there.
+- **Jira, only once you connect it:** `helpers/jira.py` (needs `python3`) signs in through your browser and reads your
+  tickets from Atlassian's MCP server, `mcp.atlassian.com`, at every refresh. It asks for read access only and can't
+  change a ticket. The sign-in is the board's own, not your agent's, and is kept in the macOS Keychain under
+  `herdr-github-prs-jira`. **Disconnect** deletes it from there; to also end it at Atlassian, remove the app under your
+  account's connected apps. No AI model is involved.
 - **Tokens:** the mod never reads, stores, logs or shows a token. With a chosen account, `helpers/gh.sh` puts
   `GH_TOKEN="$(gh auth token --user <login>)"` in the environment of that one `gh` process only. It never runs
   `gh auth switch`.
@@ -210,6 +252,9 @@ Community mod managers flag mods that run programs, so, plainly:
   base that GitHub makes on the PR's branch, never `--rebase`. Nothing else in the mod writes to GitHub.
 - **Resolve conflicts** starts a coding agent in the PR's checkout with a task that tells it to push its merge
   without asking. The push is the agent's, through your git login; the mod itself pushes nothing.
+- **Ship** makes a branch and worktree, and starts a coding agent told to push, open a draft PR, change the ticket's status
+  and assignee, and start a reviewing agent. All of that goes through the agent's own logins. The ticket's text is written by
+  others and the agent reads it, so keep the wait for your OK on where people you don't trust can write tickets.
 - **Writes:** git worktrees under `~/.herdr/worktrees`, Herdr spaces and tabs, and avatar images under
   `~/.config/herdr-app/data/github-prs/avatars/`. It force-removes a worktree only when a checkout it started
   seconds earlier fails. Cleanup of finished PRs never uses `--force`.
@@ -234,7 +279,7 @@ yet. `↻ behind` reads GitHub's `viewerCanUpdateBranch`, because GitHub reads m
 
 ## Development
 
-`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`, `board`). `herdr-app check mods/github-prs`
+`lib/*.test.js` are plain assert scripts for the pure code (`model`, `repo`, `search`, `focus`, `reviewers`, `board`, `jira`). `herdr-app check mods/github-prs`
 validates the mod; edits load live and errors land in `<name>.error`.
 
 Versions: every PR is a release. It raises `VERSION` in `main.js` (major, minor or patch: your call) and adds a
