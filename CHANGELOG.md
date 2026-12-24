@@ -7,6 +7,9 @@
   its key in the title or branch, as the PR's card takes over.
 - **Read a ticket on the board:** click it (or Enter) to see its description, sub-tasks and latest comments over the board.
   `←` `→` go through the other tickets, `b` opens it in Jira.
+- **Read a PR on the board:** a click or Enter shows its description, with the action menu beside it. `←` `→` go through the
+  other PRs.
+- **Fixed:** Esc goes one step back (an open ticket, a menu, the search) instead of closing the whole card.
 - **Ship a ticket:** from there, pick an agent and a repo. It gets a fresh branch and worktree and starts
   there: it shows you its plan and waits for your OK, does the work, opens a draft PR, and has a fresh agent review it and
   fixes what holds. You merge. ⚙ sets whether it waits for your OK, and which agent reviews.

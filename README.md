@@ -108,7 +108,16 @@ approved, ready-to-merge PRs. They work together with the search. Click the pill
 to show all. Esc empties the search, then the quick filter, then closes the card.
 
 On the board, ↑/↓ move within a column and ←/→ to the next column with cards; Enter opens a PR's actions beside its card,
-and ←, → or Esc closes them. The board has no quick filters: its columns do that job.
+and Esc closes them. The board has no quick filters: its columns do that job.
+
+### Read a PR on the board
+
+![A PR open over the board: its description, with the action menu beside it](preview-pr.png)
+
+A click or Enter on a PR opens its description over the board, with the action menu beside it. `↑` `↓` and Enter use the
+menu, `Space` and `Page Up`/`Page Down` scroll the text, `←` `→` go to the other PRs, and `Esc` goes back to the board. The
+description is fetched when you open the PR. Images are left out, with a note where they were. The list view shows the menu
+alone.
 
 ## The board
 

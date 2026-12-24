@@ -12,6 +12,7 @@ import { isNewer, parseList, summarize } from "./lib/model.js";
 import { KEY_ACTIVE, KEY_PREFS, KEY_WORKTREES, currentLogin, finishedWorktrees, gh, openPr, prefs, removeWorktree, rootsOf, setRoots, updateBranch } from "./lib/actions.js";
 import { STAGES, arrowKey, columnsOf } from "./lib/board.js";
 import { ticketsOf } from "./lib/jira.js";
+import { cleanBody } from "./lib/body.js";
 import { Picker } from "./lib/picker.js";
 import { fuzzy, spaceCwd } from "./lib/repo.js";
 import { cleanKey, narrow, navigable, startKey, typed } from "./lib/search.js";
@@ -29,6 +30,8 @@ const KEY_BEAT = `${MOD}.menu-beat`;
 const KNOWN_AGENTS = "new-menu.agents"; // what Herdr's own new-tab menu last found, per machine ("" = this one)
 const REPOS_SHOWN = 8; // in a ticket's ship menu; typing filters the rest
 const TICKET_W = 620, SCROLL_STEP = 48; // px: an open ticket, and what ↑ and ↓ scroll it by
+const WIDE_MIN = 600; // px: an open ticket or PR gets no narrower, and covers its own column instead
+const PAGE_KEYS = { space: 8, pagedown: 8, pageup: -8 }; // in those steps
 const EVERY_CHOICES = [1, 3, 5, 10, 30]; // minutes between fetches, as offered in settings
 const COOLDOWN = 15 * 1000;    // ms, manual refresh
 const PANEL_W = 600;
@@ -102,8 +105,10 @@ export default class GithubPrs extends View {
     this.seq = 0;          // bumps on every hover change, so stale timers do nothing
     this.keepOpenUntil = 0; // the click that opens the account panel also toggles the popover: ignore that close
     // Enter never arrives as a plain key press (something earlier takes it), so it is bound as an action in the card's own context.
+    // So is Esc: the popover would close the whole card, where onKey goes one step back.
     cx.bind_keys([
       { keystroke: "enter", action: "gp-enter", context: "GithubPrsCard" },
+      { keystroke: "escape", action: "gp-escape", context: "GithubPrsCard" },
       { keystroke: "shift-enter", action: "gp-reviewers", context: "GithubPrsCard" }, // the selected PR's reviewers
     ]);
     this.handle = cx.focus_handle(); // keyboard: the card takes it when opened with the key (keys.json → github-prs.toggle)
@@ -119,7 +124,7 @@ export default class GithubPrs extends View {
     this.cleaning = new Set(); // worktree paths currently being removed (avoids double-triggering)
     this.ticket = null;    // the Jira ticket open over the board: { t, card, story, menu, agent, repos, query }. `story`: the ticket whose
                            // sub-task it is; `menu`: its ship menu shows instead of the text; `agent` once picked
-    this.texts = new Map(); // ticket key → { at, data, error, busy }: what helpers/jira.py issue printed
+    this.texts = new Map(); // ticket key or PR url → { at, data, error, busy }: what helpers/jira.py issue printed, or the PR's { text }
     this.textScroll = ScrollHandle.new(); this.textH = 0;
     this.shipScroll = ScrollHandle.new(); // the ship menu
     this.menuPr = null;    // keyboard: the PR whose action menu is drawn left of the card (top bar)
@@ -307,7 +312,34 @@ export default class GithubPrs extends View {
     this.menuPr = pr; this.ticket = null; this.revPr = null; this.at = 0; this.atId = null; this.adding = null;
     // the cached list shows at once; Herdr's fresh one replaces it
     knownAgents().then((a) => { this.agents = a; cx.notify(); }).catch(() => {});
+    if (this.isBoard()) { this.textH = 0; this.textScroll.scroll_to_item(0); this.loadBody(pr, cx); }
     cx.notify();
+  }
+
+  // On the board: the PR's description, with the menu to its right.
+  prPanel(pr, rows, t) {
+    return [
+      h_flex().flex_none().px(9).pt(6).gap(8).items_center().text_size(11).text_color(t.dim)
+        .child(div().min_w(0).truncate().child(`${pr.repo.split("/").pop()}#${pr.number}`))
+        .when(!!pr.focus, (e) => e.children(this.metaBits(pr, "review", t))),
+      div().flex_none().px(9).pb(4).text_size(14.5).font_semibold().whitespace_normal().child(pr.title),
+      rule(t),
+      h_flex().flex_1().min_h(0).items_stretch().gap(5)
+        .child(this.textArea(pr.url, t))
+        .child(div().flex_none().w(1).bg(t.border))
+        .child(v_flex().flex_none().w(MENU_W - 20).min_h(0).children(this.menuChildren(pr, rows, t).slice(1))), // 1: its title line
+      rule(t),
+      div().flex_none().px(9).py(3).truncate().text_size(10.5).text_color(t.dim).child("\u2191\u2193 choose \u00b7 space, page up/down scroll \u00b7 \u2190\u2192 other PRs \u00b7 esc back"),
+    ];
+  }
+
+  // \u2190 or \u2192 with a ticket or PR open: the next one of its `kind` on the board.
+  openNext(kind, key, by, cx) {
+    const list = this.flat().filter((x) => x.kind === kind);
+    const to = list[list.findIndex((x) => x.key === key) + by];
+    if (!to) return;
+    this.selKey = to.key; this.reveal();
+    if (kind === "pr") this.menuFor(to.item, cx); else this.ticketFor(to.item, cx);
   }
 
   menuRun(extra) { setShared(KEY_REQ, { at: Date.now(), pr: this.menuPr, ...extra }); } // render() sees the request and closes the card
@@ -354,6 +386,8 @@ export default class GithubPrs extends View {
     const rows = this.inlineMenuRows(theme());
     if (e.key === "down" || e.key === "up") this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
     else if (e.key === "enter") return rows[this.at]?.run(cx);
+    else if (this.isBoard() && PAGE_KEYS[e.key]) this.scrollText(PAGE_KEYS[e.key]);
+    else if (this.isBoard() && (e.key === "left" || e.key === "right")) return this.openNext("pr", this.menuPr.url, e.key === "right" ? 1 : -1, cx);
     else if (this.sideBacks().includes(e.key)) this.menuPr = null; // back to the card
     else { const r = rows.find((x) => x.hint === e.key); if (r) return r.run(cx); }
     cx.notify();
@@ -373,15 +407,26 @@ export default class GithubPrs extends View {
     cx.notify();
   }
 
-  loadText(t, cx) {
-    const had = this.texts.get(t.key);
+  loadText(t, cx) { this.loadInto(t.key, async () => JSON.parse(await this.jira(["issue", t.url], 60000)), cx); }
+
+  loadBody(pr, cx) {
+    this.loadInto(pr.url, async () => {
+      const r = await gh(["pr", "view", String(pr.number), "-R", pr.repo, "--json", "body"], { timeout: 30000 });
+      if (r.code !== 0) throw new Error((r.stderr || "gh failed").trim().split("\n")[0]);
+      return { text: cleanBody(JSON.parse(r.stdout).body) };
+    }, cx);
+  }
+
+  // `read()`'s answer into this.texts, unless it is under a minute old.
+  loadInto(key, read, cx) {
+    const had = this.texts.get(key);
     if (had?.busy || (had?.data && Date.now() - had.at < 60000)) return;
-    this.texts.set(t.key, { ...had, busy: true });
+    this.texts.set(key, { ...had, busy: true });
     cx.spawn(async (cx) => {
       let got;
-      try { got = { at: Date.now(), data: JSON.parse(await this.jira(["issue", t.url], 60000)) }; }
+      try { got = { at: Date.now(), data: await read() }; }
       catch (e) { got = { ...had, error: `${e?.message ?? e}${e?.ended ? ". Connect again in \u2699" : ""}` }; } // an older text stays
-      this.texts.set(t.key, got);
+      this.texts.set(key, got);
       cx.notify();
     });
   }
@@ -435,19 +480,32 @@ export default class GithubPrs extends View {
       .children(rows.flatMap((r, i) => [...(r.head ? [dim(r.head)] : []), this.menuRow(r.id, r.icon, r.name, r.hint, r.run, t).when(i === this.at, (e) => e.bg(t.selected))]));
   }
 
-  // The text, sub-tasks and comments. The markers are what \u2191 and \u2193 scroll to: a handle can only reveal a child.
+  // Formatted text, whose links open in the browser.
+  rich(id, x) {
+    return (x.html ? TextView.html(id, x.text) : TextView.markdown(id, x.text).raw_html(false))
+      .on_link_click((url) => { if (/^(https?|mailto):/i.test(url)) exec("open", [url]).catch(() => {}); });
+  }
+
+  // this.texts' text for `key`, scrollable, with what `more(body)` adds below it. The markers are what the keys scroll to: a
+  // handle can only reveal a child.
+  textArea(key, t, more = (body) => body) {
+    const { data, error, at } = this.texts.get(key) ?? {};
+    const dim = (text) => div().text_size(11.5).text_color(t.dim).whitespace_normal().child(text);
+    const body = v_flex().w_full().px(9).pb(12).gap(6).on_size_change((sz, cx) => { const h = sz.height / this.zoom(); if (Math.abs(h - this.textH) > 1) { this.textH = h; cx.notify(); } })
+      .when(!!error, (e) => e.child(dim(`Couldn't read the text: ${error}`).text_color(t.ansi1 ?? t.blocked)))
+      .when(!data && !error, (e) => e.child(dim("Reading\u2026")))
+      .when(!!data, (e) => e.child(data.text.trim() ? this.rich(`gp-text-${key}-${at}`, data) : dim("No description.")));
+    return div().id("gp-text").relative().track_scroll(this.textScroll).flex_1().min_w(0).min_h(0).overflow_y_scroll().child(more(body))
+      .children(Array.from({ length: Math.floor(this.textH / SCROLL_STEP) }, (_, i) => div().absolute().left(0).top(i * SCROLL_STEP).w(1).h(1)));
+  }
+
+  // The ticket's text, sub-tasks and comments.
   ticketText(t) {
     const { t: k } = this.ticket;
-    const { data, error, at } = this.texts.get(k.key) ?? {};
-    const dim = (text) => div().text_size(11.5).text_color(t.dim).whitespace_normal().child(text);
+    const { data, at } = this.texts.get(k.key) ?? {};
     const head = (text) => div().pt(10).text_size(11).font_semibold().text_color(t.dim).child(text);
-    const rich = (id, x) => (x.html ? TextView.html(id, x.text) : TextView.markdown(id, x.text).raw_html(false))
-      .on_link_click((url) => { if (/^(https?|mailto):/i.test(url)) exec("open", [url]).catch(() => {}); });
     const open = new Set((k.left ?? []).map((s) => s.key));
-    const body = v_flex().w_full().px(9).pb(12).gap(6).on_size_change((sz, cx) => { const h = sz.height / this.zoom(); if (Math.abs(h - this.textH) > 1) { this.textH = h; cx?.notify(); } })
-      .when(!!error, (e) => e.child(dim(`Couldn't read the ticket: ${error}`).text_color(t.ansi1 ?? t.blocked)))
-      .when(!data && !error, (e) => e.child(dim("Reading the ticket\u2026")))
-      .when(!!data, (e) => e.child(data.text.trim() ? rich(`gp-text-${k.key}-${at}`, data) : dim("No description.")))
+    return this.textArea(k.key, t, (body) => body
       .when(k.subs.length > 0, (e) => e.child(head(`Sub-tasks \u00b7 ${k.done ?? 0} of ${k.subs.length} done`)).children(k.subs.map((s) =>
         h_flex().id(`gp-ticket-sub-${s.key}`).mx(-6).px(6).py(3).gap(8).items_center().rounded(5).cursor_pointer().hover((h) => h.bg(t.hover))
           .on_click((_e, cx) => this.ticketFor(this.subTicket(s), cx, k))
@@ -457,9 +515,7 @@ export default class GithubPrs extends View {
       .when(!!data?.comments.length, (e) => e.child(head(data.total > data.comments.length ? `Latest ${data.comments.length} of ${data.total} comments` : "Comments, newest first"))
         .children(data.comments.map((c, i) => v_flex().gap(2).pt(i ? 6 : 0)
           .child(h_flex().gap(6).text_size(11).child(div().font_semibold().child(c.by)).child(div().text_color(t.dim).child(`${ago(c.at)} ago`)))
-          .child(rich(`gp-comment-${k.key}-${at}-${i}`, c)))));
-    return div().id("gp-ticket-text").relative().track_scroll(this.textScroll).flex_1().min_h(0).overflow_y_scroll().child(body)
-      .children(Array.from({ length: Math.floor(this.textH / SCROLL_STEP) }, (_, i) => div().absolute().left(0).top(i * SCROLL_STEP).w(1).h(1)));
+          .child(this.rich(`gp-comment-${k.key}-${at}-${i}`, c))))));
   }
 
   scrollText(steps) {
@@ -497,16 +553,12 @@ export default class GithubPrs extends View {
   ticketKey(e, cx) {
     const k = this.ticket;
     if (!k.menu) {
-      const steps = { down: 1, up: -1, pagedown: 8, pageup: -8, space: 8 }[e.key];
+      const steps = { down: 1, up: -1, ...PAGE_KEYS }[e.key];
       if (steps) this.scrollText(steps);
       else if (e.key === "enter") return this.ticketGo(cx);
       else if (e.key === "b") return this.openInJira(cx);
       else if (e.key === "escape") return this.ticketBack(cx);
-      else if (e.key === "left" || e.key === "right") {
-        const list = this.flat().filter((x) => x.kind === "ticket");
-        const to = list[list.findIndex((x) => x.key === k.card) + (e.key === "right" ? 1 : -1)];
-        if (to) { this.selKey = to.key; this.reveal(); return this.ticketFor(to.item, cx); }
-      }
+      else if (e.key === "left" || e.key === "right") return this.openNext("ticket", k.card, e.key === "right" ? 1 : -1, cx);
       return cx.notify();
     }
     const rows = this.ticketRows(theme());
@@ -1010,24 +1062,28 @@ export default class GithubPrs extends View {
 
   // ---------- hover card ----------
 
-  // The row menu or reviewer panel drawn in the card's popover: its card's key, height and box. Null when neither is open, or
+  // The row menu or reviewer panel drawn in the card's popover: its card's key, height and box (`w`, `wide`: wideBox). Null when neither is open, or
   // the PR's details went (an account switch).
   sideBox(t) {
     const box = (id, h, kids) => v_flex().id(id).h(h).p(5).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12.8).text_color(t.foreground).children(kids);
     if (this.menuPr) {
       const rows = this.inlineMenuRows(t);
+      if (this.isBoard()) return this.wideBox(this.menuPr.url, TICKET_W + MENU_W - 20, (h) => box("gp-pr", h, this.prPanel(this.menuPr, rows, t)).gap(6));
       const h = menuHeight(rows.length);
       return { key: this.menuPr.url, h, el: box("gp-inline-menu", h, this.menuChildren(this.menuPr, rows, t)) };
     }
-    if (this.ticket) {
-      const h = (this.cardH ? this.cardH / this.zoom() : BOARD_H) - 16;
-      return { key: this.ticket.card, h, w: Math.min(TICKET_W, this.boardW() - COL_W - 40), el: box("gp-ticket", h, this.ticketPanel(t)).gap(6) };
-    }
+    if (this.ticket) return this.wideBox(this.ticket.card, TICKET_W, (h) => box("gp-ticket", h, this.ticketPanel(t)).gap(6));
     const rev = this.revPr && this.revMenu(this.revPr);
     if (!rev) return null;
     const h = revPanelH(rev.slots);
     return { key: this.revPr.url, h, el: box("gp-rev-panel", h, this.reviewerPanel(this.revPr, this.revRows(rev), rev, t)) };
+  }
+
+  // A ticket or PR over the board, as high as the card.
+  wideBox(key, w, el) {
+    const h = (this.cardH ? this.cardH / this.zoom() : BOARD_H) - 16;
+    return { key, h, w: Math.min(w, this.boardW() - COL_W - 40), wide: true, el: el(h) };
   }
 
   // The list with that box on its left: the popover is anchored at its right edge, so the card stays put.
@@ -1425,12 +1481,13 @@ export default class GithubPrs extends View {
   placeSide(cols, t) {
     const side = this.sideBox(t);
     if (!side) return null;
-    const w = side.w ?? MENU_W;
     const at = Math.max(0, cols.findIndex((c) => c.items.some((x) => x.key === side.key)));
     const before = cols[at].items.slice(0, Math.max(0, cols[at].items.findIndex((x) => x.key === side.key)));
     const left = 11 + cols.slice(0, at).reduce((x, c) => x + c.w + COL_GAP, 0) - this.scroll.offset().x; // 11: the card's padding and border
     const right = left + cols[at].w + 4;
-    const x = right + w + 8 <= this.boardW() ? right : left - w - 4;
+    const roomR = this.boardW() - right - 8, roomL = left - 12;
+    const w = !side.wide ? MENU_W : Math.min(side.w, Math.max(WIDE_MIN, roomR, roomL)); // a wide one narrows to the side with more room
+    const x = w <= roomR ? right : Math.min(left - w - 4, this.boardW() - w - 8);
     const y = LIST_TOP + COL_HEAD + before.reduce((n, i) => n + (this.sizes.get(`card:${i.key}`) ?? CARD_H) + 4, 0) - this.colScroll[cols[at].id].offset().y;
     const max = this.cardH ? this.cardH / this.zoom() - side.h - 8 : y;
     return side.el.absolute().left(Math.max(8, x)).top(Math.max(8, Math.min(y, max))).w(w)
@@ -1455,10 +1512,11 @@ export default class GithubPrs extends View {
     const narrowed = this.isNarrowed();
     const board = this.isBoard();
     const cooling = Date.now() - this.fetchedAt < COOLDOWN;
-    const body = v_flex().id("gp-body").on_size_change((sz, cx) => { if (this.cardH !== sz.height) { this.cardH = sz.height; if (this.ticket) cx.notify(); } }).relative().w(board ? this.boardW() : PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
+    const body = v_flex().id("gp-body").on_size_change((sz, cx) => { if (this.cardH !== sz.height) { this.cardH = sz.height; if (this.ticket || this.menuPr) cx.notify(); } }).relative().w(board ? this.boardW() : PANEL_W).p(10).gap(10).rounded(8).border(1).border_color(t.border).bg(t.popover).shadow_lg()
       .text_size(12).text_color(t.foreground)
       .track_focus(this.handle).key_context("GithubPrsCard").on_key_down((e, cx) => this.onKey(e, cx))
       .on_action("gp-enter", (_e, cx) => this.onKey({ key: "enter", modifiers: {} }, cx))
+      .on_action("gp-escape", (_e, cx) => this.onKey({ key: "escape", modifiers: {} }, cx))
       .on_action("gp-reviewers", (_e, cx) => this.reviewersKey(cx))
       .on_mouse_down("left", (_e, cx) => { // a click in the card also hands it the arrow keys (and keeps it open until Esc or a click outside)
         if (!this.kbd) { this.kbd = true; this.selKey ??= this.flat()[0]?.key ?? null; }
